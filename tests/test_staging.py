@@ -182,7 +182,7 @@ def test_staged_file_rejects_symlink_loop_before_staging(policy, tmp_path):
     loop.symlink_to('b.bin')
     (tmp_path / 'b.bin').symlink_to('a.bin')
     # Before Python 3.13, Path.resolve() itself reports the loop, as a RuntimeError.
-    with pytest.raises((OSError, RuntimeError)), testee.StagedFile(loop, policy):
+    with pytest.raises((OSError, RuntimeError), match='Symlink loop|symbolic links'), testee.StagedFile(loop, policy):
         pytest.fail('the body must not run')
     assert entries(tmp_path) == ['a.bin', 'b.bin']
 
