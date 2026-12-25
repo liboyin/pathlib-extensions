@@ -1,60 +1,76 @@
 # Scratch Testing Recipe
 
-Use this recipe whenever the [review procedure](../SKILL.md#procedure) or an implementer runs tests or mutants against a candidate outside the main working tree. Reading source and diffs needs no scratch copy. AGENTS' [test-ownership rules](../../../../AGENTS.md#tests) still apply inside scratch.
+Read this recipe before the first scratch run of a review.
 
-## Copy
+The scratch runner does the mechanical work. This recipe covers what every runner owes, and the choices that no runner can make. The project's [review profile](../../../review-profile.md) adds its own scratch-copy safety rules, which apply to every run.
 
-Create one owned scratch directory outside the repository per agent and candidate; never share a writable scratch tree between agents. From the repository root, copy the tracked working tree plus only the explicitly named in-scope untracked files, preserving modes and copying symlinks as links:
+## The scratch runner
 
-```bash
-git ls-files -z | xargs -0 cp --parents -P -p -t "$SCRATCH"
-cp --parents -P -p -t "$SCRATCH" -- <in-scope untracked files>
+The [guide](../../../README.md#language-guides) of the mutated code's language names the runner, such as [mutate.py](mutate.py) for Python. If the review profile names another one for that language, use that one. Every runner, and every run by hand, meets this contract:
+
+1. It tests a copy of the reviewer worktree's tracked files, outside the repository, and never writes to the repository.
+2. It runs the selected tests without a mutant first, under the same settings, and they pass.
+3. It starts each mutant from the unchanged candidate, in a new test process.
+4. It shows that the code under test came from the copy.
+5. It records the candidate, each exact replacement, the tests, and each failing test with its failure.
+6. It counts no kill for a failed build, a missing test, a timeout or a failure that names no test.
+7. It stops every process that it started.
+
+### Run mutants by hand
+
+If the project has no runner for a language, make the copy with Git. Clone the reviewer worktree, so that the copy holds the tip and no ignored file:
+
+```sh
+copy="$(mktemp -d)/copy"
+git clone --quiet --no-hardlinks <reviewer worktree> "$copy"
+git -C "$copy" remote remove origin
+git -C "$copy" rev-parse HEAD   # must print the tip
 ```
 
-Tracked files deleted but not yet staged in the candidate are reported missing and make the first command exit non-zero; confirm those are the only errors. Never copy `.git`, ignored files, `.env`, credentials or host data. The only tracked symlink, `.claude/skills`, points inside the copy; if a candidate adds a link whose target leaves scratch, do not follow it, and return `Review blocked` if the target is required. Restore the candidate before each mutant, and use fresh test processes.
+1. Install the dependencies in the copy, as the guide describes. If the tests need a guard or a probe, add it and commit it in the copy, so that step 5 keeps it. Save that commit's diff.
+2. Run the selected tests without a mutant.
+3. Apply one mutant, and save `git -C "$copy" diff` as its exact replacement.
+4. Run the same tests, and save the command and its output.
+5. Restore the copy with `git -C "$copy" restore .`, and check that `git -C "$copy" status --porcelain` prints nothing. Repeat from step 3.
+6. Delete the copy after you save the evidence.
 
-## Run and verify provenance
+## Choose the tests
 
-The editable install's `.pth` file points at the original repository's `src`, so a scratch run without `PYTHONPATH` silently tests the original code and every mutant appears to survive. Verify inside the pytest process that the exercised modules came from scratch by adding this hook to scratch's `tests/conftest.py` only (create it if absent; never add it to the repository). List the modules the selected tests exercise:
+- Select the narrowest tests that observe the protected invariant, for each mutant.
+- If you probe premature acknowledgement or publication, make the mutant perform that side effect. A mutant that only prepares the operation proves nothing, unless the preparation is the protected invariant.
+- A kill that a runner reports is a mechanical result. Before it counts as evidence, read the failure. The guide says what the runner cannot tell apart.
+- If you show that a new test fails on the code before the change, the test MUST NOT use names that the change introduces. Give the test its own copies of those values.
 
-```python
-from pathlib import Path
-import sys
+## Contain the side effects
 
-import pytest
+A mutant can reach code that the passing test never ran. For example, a mutant that bypasses validation can reach the creation of a resource.
 
+- Before the run, inspect the failure paths and routing paths that the mutant changes.
+- The selected tests must own every side effect that the mutant can reach.
+- If a path is not owned, supply a service double or a guard. Add it to the scratch copy, never to the repository.
+- When adding a probe or guard, preserve the existing test bootstrap, fixtures and hooks. This includes each shared setup file, such as `conftest.py`.
+- If the probe intentionally changes a safeguard, record that change and contain its side effects separately.
+- If you add a guard, preserve the import lifecycle under test.
+- A mutant that weakens a guard removes that guard's protection. Its probes MUST reach nothing outside the selected tests' ownership. The review profile names the project's guards and how to keep a probe contained.
 
-def pytest_sessionfinish(session, exitstatus):
-    """Verify exercised library provenance without preloading application modules."""
-    scratch_root = Path(__file__).resolve().parents[1]
-    names = ("pathlib_extensions.naming",)
-    for name in names:
-        module = sys.modules.get(name)
-        if module is None:
-            raise pytest.UsageError(f"Expected exercised module is absent: {name}")
-        location = Path(module.__file__).resolve()
-        if not location.is_relative_to(scratch_root):
-            raise pytest.UsageError(f"Application import escaped scratch: {name}: {location}")
-    print(f"ACTUAL_IMPORT_PROVENANCE scratch={scratch_root} verified={','.join(names)}")
-```
+## Mutants that break a stop signal
 
-Then run fresh processes from the scratch root, with temporary files inside it:
+A mutant that breaks a stop signal or a shutdown signal can leave threads alive. The evidence lists them.
 
-```bash
-mkdir -p owned-temp
-PYTHONPATH="$PWD/src" PYTHONDONTWRITEBYTECODE=1 TMPDIR="$PWD/owned-temp" python -m pytest tests/test_<module>.py --no-cov -p no:cacheprovider --basetemp="$PWD/owned-temp/pytest"
-```
+- Record the leaked threads as the mutant's behavioral effect.
+- Give that mutant only the test that observes the invariant, so that the leaked work cannot reach another test.
+- After the run, verify that the process exited and that no owned process remains.
+- A run in which leaked work could reach another test is invalid evidence. Repeat it with the narrower selection.
 
-A valid run prints an `ACTUAL_IMPORT_PROVENANCE` line; an escaped import makes pytest exit with status 4. `--no-cov` and `-p no:cacheprovider` avoid reports and caches for focused probes; final gates keep the configured coverage reporting. Note pytest-randomly's seed for reproduction.
+## If a run is not evidence
 
-## Mutation evidence
+A run that breaks the [contract](#the-scratch-runner) is not evidence. A runner can also mark a run as invalid.
 
-First run the selected tests unmutated, with the same command and hook, and confirm they pass. Choose mutants by protected invariant, not by count, and make each mutant perform the risky side effect (for example, actually replace a destination that should be kept) rather than merely prepare it. Before running, confirm that every path the mutant can reach, including destinations and link targets, is owned by the test, even if the mutant bypasses validation.
+- Correct the cause that the runner names, and run it again. Do not reclassify the run by hand.
 
-A kill needs a relevant behavioral assertion failure. Collection, syntax, import and environment errors, or a failed provenance check, make the run invalid: neither a kill nor a survivor. If a run escapes ownership, stop it and any owned work, restore the candidate, and fix containment before retrying; never repeat the unsafe command unchanged. Investigate a surviving mutant before concluding coverage is missing.
+If a run escaped the tests' ownership:
 
-Whoever produces required evidence (normally the implementer; the reviewer checks it and fills gaps) records in the working record, per invariant: the candidate identity, mutant diff, selected test, exact command and seed, provenance line and relevant failure excerpt. Record invalid runs separately. Full passing logs and repeated tracebacks are unnecessary. Rerun affected cases when the candidate, mutant or selected tests change.
-
-## Cleanup
-
-Save essential evidence outside scratch, then delete the scratch directory and stop any owned processes.
+1. Stop the probe and wait until the owned work is quiet.
+2. Correct the containment or the test selection before you retry.
+3. Record briefly what escaped, what it accessed and what you cleaned up. Do not record secrets.
+4. Rerun only the affected cases, as [Evidence Retention](../SKILL.md#evidence-retention) describes.
