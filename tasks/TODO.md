@@ -13,3 +13,5 @@ None.
 ## Open tasks
 
 ## Deferred findings
+
+- Two host checks need a rebuild of the dev container: `.venv/bin` comes first on `PATH`, and all three agent CLIs keep their logins and sessions. [T3](closed/T3.md#host-checks) describes both. Revisit at the next rebuild, and remove this line when both pass.
