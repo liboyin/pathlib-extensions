@@ -16,6 +16,29 @@ class SuffixError(Exception):
     """Raised when the file suffix does not meet the expected criteria."""
 
 
+def _get_mode(p: Path) -> int:
+    """Return the `st_mode` of a path, following symlinks.
+
+    This uses `stat()`, because `exists()`, `is_dir()` and `is_file()` return False for a path that they
+    cannot check: one below a regular file or in a symlink loop and, since Python 3.14, one behind an
+    unsearchable directory. Such a path would then be reported as missing.
+
+    Args:
+        p (Path): The path to check.
+
+    Returns:
+        int: The file type and permission bits.
+
+    Raises:
+        FileNotFoundError: If nothing exists at the path. A dangling symlink counts as nothing.
+        OSError: If the path cannot be checked.
+    """
+    try:
+        return p.stat().st_mode
+    except FileNotFoundError:
+        raise FileNotFoundError(p) from None
+
+
 def prepare_input_dir(p: str | Path) -> Path:
     """Prepare the target directory path for reading.
 
@@ -27,16 +50,15 @@ def prepare_input_dir(p: str | Path) -> Path:
 
     Raises:
         FileNotFoundError: If the target path does not exist.
-        NotADirectoryError: If the target path exists but is not a directory.
-        PermissionError: If the current user cannot list or search the target directory; search
-            permission is needed to open its entries.
+        NotADirectoryError: If the target path or one of its ancestors exists but is not a directory.
+        PermissionError: If the current user cannot reach the target path, or cannot list or search the
+            target directory; search permission is needed to open its entries.
+        OSError: If the target path cannot be checked for another reason, such as a symlink loop.
     """
     if isinstance(p, str):
         p = Path(p)
-    if not p.is_dir():
-        if p.exists():
-            raise NotADirectoryError(p)
-        raise FileNotFoundError(p)
+    if not stat.S_ISDIR(_get_mode(p)):
+        raise NotADirectoryError(p)
     if not os.access(p, os.R_OK | os.X_OK):
         raise PermissionError(p)
     return p
@@ -47,8 +69,9 @@ def prepare_input_file(p: str | Path, check_suffix: str | None = None, with_suff
 
     Args:
         p (str | Path): The target file path.
-        check_suffix (Union[str, None], optional): Expected suffix for the file. Defaults to None.
-        with_suffix (Union[str, None], optional): Suffix to add if missing. Defaults to None.
+        check_suffix (str | None, optional): Expected suffix for the file. Defaults to None.
+        with_suffix (str | None, optional): Suffix that replaces the last suffix of the path, or is added if
+            it has none, as `Path.with_suffix` does; '' removes the suffix. Defaults to None.
 
     Returns:
         Path: The verified file path.
@@ -58,7 +81,10 @@ def prepare_input_file(p: str | Path, check_suffix: str | None = None, with_suff
         NotAFileError: If the target path exists but is not a file.
         SuffixError: If the file suffix does not meet the expected criteria.
         ValueError: If both `check_suffix` and `with_suffix` are specified.
-        PermissionError: If the current user has no read permission to the target file.
+        NotADirectoryError: If one of the ancestors of the target path is not a directory.
+        PermissionError: If the current user cannot reach the target path, or has no read permission to
+            the target file.
+        OSError: If the target path cannot be checked for another reason, such as a symlink loop.
     """
     if isinstance(p, str):
         p = Path(p)
@@ -69,10 +95,8 @@ def prepare_input_file(p: str | Path, check_suffix: str | None = None, with_suff
             raise SuffixError(check_suffix, p)
     if with_suffix is not None:
         p = p.with_suffix(with_suffix)
-    if not p.is_file():
-        if p.exists():
-            raise NotAFileError(p)
-        raise FileNotFoundError(p)
+    if not stat.S_ISREG(_get_mode(p)):
+        raise NotAFileError(p)
     if not os.access(p, os.R_OK):
         raise PermissionError(p)
     return p
@@ -94,18 +118,19 @@ def prepare_output_dir(p: str | Path, create: bool = True) -> Path:
         NotADirectoryError: If the target path or one of its ancestors exists but is not a directory.
         PermissionError: If the current user cannot reach the target path, or cannot create entries in
             the target directory (which needs both write and search permission).
+        OSError: If the target path cannot be checked for another reason, such as a symlink loop.
     """
     if isinstance(p, str):
         p = Path(p)
-    # stat() rather than exists(): since Python 3.13, exists() reports False for an unsearchable
-    # ancestor, which would misreport a permission problem as a missing directory.
     try:
-        if not stat.S_ISDIR(p.stat().st_mode):
-            raise NotADirectoryError(p)
+        mode = _get_mode(p)
     except FileNotFoundError:
         if not create:
-            raise FileNotFoundError(p) from None
+            raise
         p.mkdir(parents=True, exist_ok=True)
+    else:
+        if not stat.S_ISDIR(mode):
+            raise NotADirectoryError(p)
     if not os.access(p, os.W_OK | os.X_OK):
         raise PermissionError(p)
     return p
@@ -114,10 +139,14 @@ def prepare_output_dir(p: str | Path, create: bool = True) -> Path:
 def prepare_output_file(p: str | Path, check_suffix: str | None = None, with_suffix: str | None = None, create: bool = True) -> Path:
     """Prepare the target file path for writing.
 
+    A dangling symlink counts as a missing file. A writer creates such a file at the target of the link,
+    so the directory of that target is prepared instead of the directory of the link.
+
     Args:
         p (str | Path): The target file path.
-        check_suffix (Union[str, None], optional): Expected suffix for the file. Defaults to None.
-        with_suffix (Union[str, None], optional): Suffix to add if missing. Defaults to None.
+        check_suffix (str | None, optional): Expected suffix for the file. Defaults to None.
+        with_suffix (str | None, optional): Suffix that replaces the last suffix of the path, or is added if
+            it has none, as `Path.with_suffix` does; '' removes the suffix. Defaults to None.
         create (bool, optional): Whether to create the parent directory and its missing parents if the
             target file doesn't exist. Defaults to True.
 
@@ -128,13 +157,13 @@ def prepare_output_file(p: str | Path, check_suffix: str | None = None, with_suf
         FileNotFoundError: If neither the target file nor its parent directory exists and `create` is
             False.
         NotAFileError: If the target path exists but is not a file.
-        NotADirectoryError: If the target file does not exist and its parent path or one of its
-            ancestors exists but is not a directory.
+        NotADirectoryError: If one of the ancestors of the target file is not a directory.
         ValueError: If both `check_suffix` and `with_suffix` are specified.
         SuffixError: If the file suffix does not meet the expected criteria.
         PermissionError: If the target file exists and the current user has no write permission to it,
             or if it does not exist and the user cannot create entries in its parent directory. An
             existing file is checked for in-place writing only: its directory may be read-only.
+        OSError: If the target path cannot be checked for another reason, such as a symlink loop.
     """
     if isinstance(p, str):
         p = Path(p)
@@ -145,11 +174,14 @@ def prepare_output_file(p: str | Path, check_suffix: str | None = None, with_suf
             raise SuffixError(check_suffix, p)
     if with_suffix is not None:
         p = p.with_suffix(with_suffix)
-    if p.exists():
-        if not p.is_file():
-            raise NotAFileError(p)
-        if not os.access(p, os.W_OK):
-            raise PermissionError(p)
-    else:
-        prepare_output_dir(p.parent, create)
+    try:
+        mode = _get_mode(p)
+    except FileNotFoundError:
+        destination = p.resolve() if p.is_symlink() else p
+        prepare_output_dir(destination.parent, create)
+        return p
+    if not stat.S_ISREG(mode):
+        raise NotAFileError(p)
+    if not os.access(p, os.W_OK):
+        raise PermissionError(p)
     return p
