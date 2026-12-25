@@ -29,6 +29,10 @@ dev = [
 # can stop the build.
 packages = ["pathlib_extensions"]
 
+[tool.setuptools.package-data]
+# PEP 561: without this marker, type checkers ignore the annotations of the installed package.
+pathlib_extensions = ["py.typed"]
+
 [tool.ruff]
 # The shared tools are synced from agent-workflow-common, which checks them.
 extend-exclude = [".agents"]
