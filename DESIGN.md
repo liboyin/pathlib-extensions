@@ -29,7 +29,7 @@ The library is one package at the root of the repository, `pathlib_extensions`. 
 |---|---|
 | `ALWAYS` | It atomically replaces the target and keeps the target's permission bits. |
 | `NEVER` | It creates a hard link, which never replaces a file. If a file appeared meanwhile, that file stays. |
-| `RENAME` | It creates a hard link at the first free numbered name. |
+| `RENAME` | It creates a hard link at the target. If an entry is already there, it uses the first free numbered name. |
 
 ## 3. Decisions
 

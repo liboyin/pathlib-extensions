@@ -23,6 +23,12 @@ dev = [
   "ruff",
 ]
 
+[tool.setuptools]
+# Named explicitly, because automatic discovery depends on what else lies in the checkout. An ignored src/ directory,
+# left from the layout before the move to the root, gives a wheel without any module. Another directory at the root
+# can stop the build.
+packages = ["pathlib_extensions"]
+
 [tool.ruff]
 # The shared tools are synced from agent-workflow-common, which checks them.
 extend-exclude = [".agents"]
