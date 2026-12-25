@@ -403,6 +403,18 @@ def test_prepare_output_file_dangling_symlink_creates_parent_of_its_target(relat
     assert real.read_bytes() == b'new'
 
 
+@pytest.mark.parametrize('targets', [['missing/../real.txt'], ['sub/next.txt', '../missing/real.txt']], ids=['parent-reference', 'chain'])
+def test_prepare_output_file_dangling_symlink_is_followed_as_the_os_does(targets, tmp_path):
+    """Every directory that the OS passes through is created, also before a `..` and behind a second link."""
+    (tmp_path / 'sub').mkdir()
+    link = tmp_path / 'link.txt'
+    for path, target in zip([link, tmp_path / 'sub' / 'next.txt'], targets, strict=False):
+        path.symlink_to(target)
+    assert testee.prepare_output_file(link) is link
+    link.write_bytes(b'new')
+    assert link.is_symlink() and link.read_bytes() == b'new'
+
+
 def test_prepare_output_file_dangling_symlink_without_create_raises_file_not_found(tmp_path):
     """A dangling link whose target has no directory is rejected, without creating it, when creation is disabled."""
     link = tmp_path / 'link.txt'

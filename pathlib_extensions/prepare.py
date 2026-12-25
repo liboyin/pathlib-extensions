@@ -177,8 +177,11 @@ def prepare_output_file(p: str | Path, check_suffix: str | None = None, with_suf
     try:
         mode = _get_mode(p)
     except FileNotFoundError:
-        destination = p.resolve() if p.is_symlink() else p
-        prepare_output_dir(destination.parent, create)
+        if p.is_symlink():
+            # One link at a time, as the OS does. resolve() would drop a missing directory before a '..'.
+            prepare_output_file(p.parent / p.readlink(), create=create)
+        else:
+            prepare_output_dir(p.parent, create)
         return p
     if not stat.S_ISREG(mode):
         raise NotAFileError(p)
