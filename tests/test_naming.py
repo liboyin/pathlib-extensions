@@ -6,32 +6,25 @@ import pytest
 
 import pathlib_extensions.naming as testee
 
-
-def test_remove_os_reserved_chars():
-    assert testee.replace_os_reserved_chars("file?name") == "file_name"
-    assert testee.replace_os_reserved_chars("file*name") == "file_name"
-    assert testee.replace_os_reserved_chars("file:name") == "file_name"
-    assert testee.replace_os_reserved_chars("file<name") == "file_name"
-    assert testee.replace_os_reserved_chars("file>name") == "file_name"
-    assert testee.replace_os_reserved_chars("file|name") == "file_name"
-    assert testee.replace_os_reserved_chars("file/name") == "file_name"
-    assert testee.replace_os_reserved_chars("file\\name") == "file_name"
-    assert testee.replace_os_reserved_chars('file"name') == "file_name"
+RESERVED = ['?', ':', '<', '>', '|', '/', '\\', '"', '*', '\0']
 
 
-@pytest.mark.parametrize('invalid_char', ['?', ':', '<', '>', '|', '/', '\\', '"', '*'])
-def test_replace_os_reserved_chars_with_invalid_replacement(invalid_char):
+@pytest.mark.parametrize('reserved', RESERVED)
+def test_replace_os_reserved_chars_replaces_each_reserved_character(reserved):
+    """Every reserved character, NUL included, is replaced by an underscore by default."""
+    assert testee.replace_os_reserved_chars(f'file{reserved}name') == 'file_name'
+
+
+@pytest.mark.parametrize('replacement', [*RESERVED, 'a/b'])
+def test_replace_os_reserved_chars_rejects_replacement_with_reserved_character(replacement):
+    """A replacement that is or contains a reserved character raises ValueError."""
     with pytest.raises(ValueError, match='contains an OS-reserved character'):
-        testee.replace_os_reserved_chars("filename", replacement=invalid_char)
-
-
-def test_replace_os_reserved_chars_with_multi_char_invalid_replacement():
-    with pytest.raises(ValueError, match='contains an OS-reserved character'):
-        testee.replace_os_reserved_chars("filename", replacement='a/b')
+        testee.replace_os_reserved_chars("filename", replacement=replacement)
 
 
 @pytest.mark.parametrize('replacement, expected', [('', 'ab'), ('-', 'a-b'), ('__', 'a__b')])
-def test_replace_os_reserved_chars_with_valid_replacement(replacement, expected):
+def test_replace_os_reserved_chars_uses_custom_replacement(replacement, expected):
+    """A replacement may be empty or longer than one character."""
     assert testee.replace_os_reserved_chars('a:b', replacement=replacement) == expected
 
 
@@ -80,31 +73,36 @@ def test_get_extension_suffix_is_exported_from_package():
     assert 'get_extension_suffix' in testee.__all__
 
 
-def test_truncate_filename_no_change():
+def test_truncate_filename_returns_short_name_unchanged():
+    """A name below the limit is returned as it is."""
     path = Path("short_filename.txt")
     result = testee.truncate_filename(path)
     assert result == path
 
 
-def test_truncate_filename_with_extensions():
+def test_truncate_filename_keeps_whole_suffix_run():
+    """A long name loses only stem text and keeps `.tar.gz` whole."""
     suffixes = ".tar.gz"
     result = testee.truncate_filename("a" * 260 + suffixes)
     assert result == Path("a" * (255 - len(suffixes)) + suffixes), len(str(result))
 
 
-def test_truncate_filename_extension_too_long():
+def test_truncate_filename_rejects_extension_that_fills_the_limit():
+    """An extension that alone reaches the limit leaves no room for the stem and raises ValueError."""
     path = Path("file." + "a" * 254)
     with pytest.raises(ValueError, match="Not possible to truncate"):
         testee.truncate_filename(path)
 
 
-def test_truncate_filename_with_long_directory():
+def test_truncate_filename_does_not_count_directory_components():
+    """Long directories neither use up the limit nor change."""
     dir_path = Path("/" + "a" * 200) / ("b" * 200)
     result = testee.truncate_filename(dir_path / ("c" * 260 + ".txt"))
     assert result == dir_path / ("c" * 251 + ".txt"), len(str(result))
 
 
-def test_truncate_filename_with_unicode():
+def test_truncate_filename_counts_utf8_bytes():
+    """The limit counts UTF-8 bytes, not characters."""
     result = testee.truncate_filename(Path("🌟" * 100 + ".txt"))
     assert result.suffixes == [".txt"]
     result_bytes_length = len(str(result).encode('utf-8'))
@@ -339,7 +337,7 @@ def test_get_first_available_path_is_exported_from_package():
 
 def test_build_filename_replaces_reserved_characters_without_truncating(package_logs):
     """A short name keeps all text with reserved characters replaced, and logs nothing."""
-    assert testee.build_filename('a/b: c?', '.mp4', tag=' [id1]') == 'a_b_ c_ [id1].mp4'
+    assert testee.build_filename('a/b: c?\0', '.mp4', tag=' [id1]') == 'a_b_ c__ [id1].mp4'
     assert package_logs.record_tuples == []
 
 

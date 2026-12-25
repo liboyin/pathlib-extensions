@@ -7,14 +7,14 @@ __all__ = ['build_filename', 'get_extension_suffix', 'get_first_available_path',
 logger = logging.getLogger(__name__)
 
 
-_RESERVED_CHARS = re.compile(r'[\\/*?:"<>|]')
+_RESERVED_CHARS = re.compile(r'[\\/*?:"<>|\x00]')
 
 
 def replace_os_reserved_chars(text: str, replacement: str = '_') -> str:
     """
     Replace OS-reserved characters in a string with a specified replacement.
 
-    Should work on Windows, Linux, and macOS.
+    Should work on Windows, Linux, and macOS. NUL counts as reserved, because no OS accepts it in a path.
 
     Args:
         text (str): The input text.
