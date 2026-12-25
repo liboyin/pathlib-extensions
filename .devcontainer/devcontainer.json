@@ -10,8 +10,19 @@
     "mounts": [
         // share Git + SSH config between host and container
         "source=${localEnv:HOME}/.gitconfig,target=/home/vscode/.gitconfig,type=bind,readonly",
-        "source=${localEnv:HOME}/.ssh,target=/home/vscode/.ssh,type=bind,consistency=cached"
+        "source=${localEnv:HOME}/.ssh,target=/home/vscode/.ssh,type=bind,consistency=cached",
+        // keep the logins, settings and sessions of the agent CLIs across rebuilds
+        "source=pathlib-extensions_dev_persist,target=/home/vscode/persist,type=volume",
+        "source=pathlib-extensions_dev_gemini,target=/home/vscode/.gemini,type=volume"
     ],
+    // Set here and not in the creation hook, so that the editor's extensions see them too.
+    // Antigravity CLI has no such setting, so it has the volume at ~/.gemini.
+    "containerEnv": {
+        "CLAUDE_CONFIG_DIR": "/home/vscode/persist/claude",
+        "CODEX_HOME": "/home/vscode/persist/codex"
+    },
+    // A new volume belongs to root. The editor can connect before postCreateCommand ends, so change the owner here.
+    "onCreateCommand": "sudo chown vscode:vscode /home/vscode/persist /home/vscode/.gemini",
     "postCreateCommand": "chmod +x .devcontainer/postCreateCommand.sh && ./.devcontainer/postCreateCommand.sh",
     "customizations": {
         "vscode": {

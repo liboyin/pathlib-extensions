@@ -50,7 +50,7 @@ The project uses Claude Code, Codex and Antigravity CLI as main harnesses. Every
 
 ## Safety
 
-- The host data is every real user file and all mounted data outside the repository. It includes the Git and SSH configuration that the dev container mounts at `~/.gitconfig` and `~/.ssh`. No development run or test run reads or writes it.
-- Git itself MAY use that configuration for the version control operations that the user authorized.
+- The host data is every real user file and all mounted data outside the repository. It includes the Git and SSH configuration that the dev container mounts at `~/.gitconfig` and `~/.ssh`. The volumes at `~/persist` and `~/.gemini` hold the logins and sessions of the agent CLIs, and they are host data too. No development run or test run reads or writes host data.
+- Git itself MAY use the Git and SSH configuration for the version control operations that the user authorized. Each agent CLI MAY use its own state.
 - A destructive operation on user data needs the user's explicit authorization.
 - Never read a `.env` file. Treat credentials as secrets: do not echo, log, commit or transmit them.

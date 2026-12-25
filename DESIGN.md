@@ -53,3 +53,9 @@ D1 to D5 restate decisions that the commit history and the earlier AGENTS.md alr
 
 - The package lies at the root of the repository, because the shared Python tools support no `src/` layout. The import name and the public API stay the same.
 - `.python-version` pins the Python of the dev container. CI tests every supported minor version, and each job replaces the pin with its own version, so every version passes the same gates.
+
+<a id="d7"></a>**D7: the dev container installs the agent CLIs with the shared script and keeps their state on named volumes.** The user accepted this on 2026-12-25. [T2](tasks/closed/T2.md) holds the record.
+
+- Before this change, each rebuild deleted the logins and the sessions of the CLIs, and one failed installer left the later CLIs missing.
+- The volumes belong to this project alone, so an agent in another project cannot read its logins and sessions.
+- [install-agent-clis.sh](.agents/README.md#install-agent-clissh) describes what the script and the container's configuration each own.

@@ -6,7 +6,19 @@ Utilities to make working with Python's built-in pathlib easier.
 
 ## Development
 
-Development happens in the dev container of this repository. Its creation hook installs the package in editable mode with the development dependencies. To repeat that step, run `pip install -e .[dev]`.
+Development happens in the dev container of this repository. Its creation hook installs two things:
+
+- The package in editable mode, with the development dependencies. To repeat that step, run `pip install -e .[dev]`.
+- Claude Code, Codex and Antigravity CLI. To repeat that step, run `scripts/install-agent-clis.sh`.
+
+Two Docker volumes keep the logins, settings and sessions of the three CLIs across rebuilds of the container. Sign in to each CLI once for this project.
+
+| Volume | Mount point | State |
+|---|---|---|
+| `pathlib-extensions_dev_persist` | `~/persist` | Claude Code in `claude/`, through `CLAUDE_CONFIG_DIR`, and Codex in `codex/`, through `CODEX_HOME` |
+| `pathlib-extensions_dev_gemini` | `~/.gemini` | Antigravity CLI |
+
+The volumes stay on one machine. If you delete a volume, its logins and sessions are gone.
 
 Run the gates before a commit:
 
