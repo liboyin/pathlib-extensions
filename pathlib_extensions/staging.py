@@ -44,6 +44,11 @@ class StagedFile:
     no file is at the target and renames the stage there. A file that appears between the check
     and the rename is replaced, so only callers that accept that race opt in.
 
+    RENAME tries the target's own name first, and then numbered names from 1 upwards without an upper
+    bound, so that finished work is never dropped because many names are taken. Each numbered name is
+    fitted in 255 bytes, the limit of ext4 and most other filesystems. Neither limit can be changed
+    here: `max_length` and `max_attempts` of `OverwritePolicy.resolve` apply only to its own answer.
+
     Decide first with `OverwritePolicy.resolve`, so that no work is done when an existing
     file must be kept:
 
@@ -113,7 +118,7 @@ class StagedFile:
             RuntimeError: If this instance was entered before.
             NotAFileError: If the resolved target exists but is not a file.
             PermissionError: As raised by `_resolve_publication_target`.
-            OSError: If the stage directory cannot be created.
+            OSError: If the target cannot be checked, or the stage directory cannot be created.
         """
         if self._entered:
             raise RuntimeError('A StagedFile can be entered only once')

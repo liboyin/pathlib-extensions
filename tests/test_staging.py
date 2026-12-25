@@ -111,17 +111,18 @@ def test_staged_file_publishes_to_absent_target_and_cleans_up(policy, tmp_path, 
     assert package_logs.record_tuples == []
 
 
-def test_staged_file_always_replaces_existing_file_keeping_its_mode(tmp_path):
-    """ALWAYS replaces an existing file atomically and keeps its permission bits."""
+@pytest.mark.parametrize('mode', [0o640, 0o2640], ids=['plain', 'setgid'])
+def test_staged_file_always_replaces_existing_file_keeping_its_mode(mode, tmp_path):
+    """ALWAYS replaces an existing file atomically and keeps its permission bits, special bits included."""
     target = tmp_path / 'hello.mp4'
     target.write_bytes(b'old')
-    target.chmod(0o640)
+    target.chmod(mode)
     with testee.StagedFile(target, OverwritePolicy.ALWAYS) as staged:
         staged.path.write_bytes(b'new')
         assert target.read_bytes() == b'old'
     assert staged.published == target
     assert target.read_bytes() == b'new'
-    assert target.stat().st_mode & 0o7777 == 0o640
+    assert target.stat().st_mode & 0o7777 == mode
     assert entries(tmp_path) == ['hello.mp4']
 
 
@@ -157,6 +158,33 @@ def test_staged_file_always_through_symlink_replaces_real_file_and_keeps_link(tm
     assert staged.published == real
     assert link.is_symlink() and link.read_bytes() == b'new'
     assert entries(real_dir) == ['hello.mp4']
+
+
+@pytest.mark.parametrize('policy', list(OverwritePolicy))
+def test_staged_file_through_dangling_symlink_creates_its_target_and_parent(policy, tmp_path):
+    """Every policy publishes through a dangling symlink to its missing target, whose parent is created, and keeps the link."""
+    real = tmp_path / 'missing' / 'real.bin'
+    link = tmp_path / 'link.bin'
+    link.symlink_to(real)
+    with testee.StagedFile(link, policy) as staged:
+        assert staged.target == real
+        assert staged.path.parent.parent == real.parent
+        staged.path.write_bytes(b'new')
+    assert staged.published == real
+    assert link.is_symlink() and link.read_bytes() == b'new'
+    assert entries(real.parent) == ['real.bin']
+
+
+@pytest.mark.parametrize('policy', list(OverwritePolicy))
+def test_staged_file_rejects_symlink_loop_before_staging(policy, tmp_path):
+    """A destination in a symlink loop raises on entry under every policy, before any work is done."""
+    loop = tmp_path / 'a.bin'
+    loop.symlink_to('b.bin')
+    (tmp_path / 'b.bin').symlink_to('a.bin')
+    # Before Python 3.13, Path.resolve() itself reports the loop, as a RuntimeError.
+    with pytest.raises((OSError, RuntimeError)), testee.StagedFile(loop, policy):
+        pytest.fail('the body must not run')
+    assert entries(tmp_path) == ['a.bin', 'b.bin']
 
 
 def test_staged_file_never_keeps_file_that_appeared_meanwhile(tmp_path):
@@ -202,6 +230,66 @@ def test_staged_file_rename_publishes_beside_file_that_appeared_meanwhile(tmp_pa
     assert package_logs.record_tuples == [(testee.__name__, logging.INFO, f'Renamed path: {target} -> {staged.published}')]
 
 
+def test_staged_file_rename_skips_every_taken_name_untouched(tmp_path):
+    """RENAME passes over a file, a directory and a dangling symlink, leaving each as it was."""
+    target = tmp_path / 'hello.mp4'
+    target.write_bytes(b'old')
+    (tmp_path / 'hello.1.mp4').write_bytes(b'one')
+    (tmp_path / 'hello.2.mp4').mkdir()
+    (tmp_path / 'hello.3.mp4').symlink_to('missing.mp4')
+    with testee.StagedFile(target, OverwritePolicy.RENAME) as staged:
+        staged.path.write_bytes(b'new')
+    assert staged.published == tmp_path / 'hello.4.mp4'
+    assert staged.published is not None
+    assert staged.published.read_bytes() == b'new'
+    assert target.read_bytes() == b'old'
+    assert (tmp_path / 'hello.1.mp4').read_bytes() == b'one'
+    assert entries(tmp_path / 'hello.2.mp4') == []
+    assert (tmp_path / 'hello.3.mp4').is_symlink() and not (tmp_path / 'missing.mp4').exists()
+    assert entries(tmp_path) == ['hello.1.mp4', 'hello.2.mp4', 'hello.3.mp4', 'hello.4.mp4', 'hello.mp4']
+
+
+def test_staged_file_rename_tries_more_names_than_resolve_does(tmp_path):
+    """RENAME has no attempt limit, so finished work is published although more than ten names are taken."""
+    target = tmp_path / 'hello.mp4'
+    taken = ['hello.mp4'] + [f'hello.{n}.mp4' for n in range(1, 12)]
+    for name in taken:
+        (tmp_path / name).write_bytes(b'old')
+    with testee.StagedFile(target, OverwritePolicy.RENAME) as staged:
+        staged.path.write_bytes(b'new')
+    assert staged.published == tmp_path / 'hello.12.mp4'
+    assert all((tmp_path / name).read_bytes() == b'old' for name in taken)
+
+
+def test_staged_file_rename_raises_when_no_numbered_name_fits(tmp_path):
+    """RENAME raises ValueError when the suffix run leaves no room in 255 bytes, keeps the target and removes the stage."""
+    target = tmp_path / ('a' + '.x' * 127)
+    assert len(target.name.encode('utf-8')) == 255
+    target.write_bytes(b'old')
+    with pytest.raises(ValueError, match='Not possible to truncate'), testee.StagedFile(target, OverwritePolicy.RENAME) as staged:
+        staged.path.write_bytes(b'new')
+    assert staged.published is None
+    assert target.read_bytes() == b'old'
+    assert entries(tmp_path) == [target.name]
+
+
+def test_staged_file_rename_numbers_from_resolved_name_when_it_is_taken_meanwhile(tmp_path):
+    """If the name that OverwritePolicy.resolve returned is taken during the body, RENAME numbers from that name and keeps both files."""
+    path = tmp_path / 'movie.mp4'
+    path.write_bytes(b'old')
+    resolved = OverwritePolicy.RENAME.resolve(path)
+    assert resolved == tmp_path / 'movie.1.mp4'
+    assert resolved is not None
+    with testee.StagedFile(resolved, OverwritePolicy.RENAME) as staged:
+        staged.path.write_bytes(b'new')
+        resolved.write_bytes(b'competitor')
+    assert staged.published == tmp_path / 'movie.1.1.mp4'
+    assert staged.published is not None
+    assert staged.published.read_bytes() == b'new'
+    assert resolved.read_bytes() == b'competitor'
+    assert path.read_bytes() == b'old'
+    assert entries(tmp_path) == ['movie.1.1.mp4', 'movie.1.mp4', 'movie.mp4']
+
 
 @pytest.mark.skipif(os.name != 'posix' or os.geteuid() == 0, reason='POSIX permission bits are only enforced for non-root users')
 @pytest.mark.parametrize(('policy', 'expected'), [(OverwritePolicy.NEVER, None), (OverwritePolicy.RENAME, 'hello.1.mp4')])
@@ -222,6 +310,7 @@ def test_staged_file_keeping_policies_accept_read_only_target_and_copy_no_mode(p
         assert staged.published.stat().st_mode & 0o7777 == 0o604
     assert target.read_bytes() == b'old'
     assert target.stat().st_mode & 0o7777 == 0o400
+
 
 @pytest.mark.parametrize('error', [ValueError('download failed'), KeyboardInterrupt()])
 @pytest.mark.parametrize('policy', list(OverwritePolicy))
