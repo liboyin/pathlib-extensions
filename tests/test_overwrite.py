@@ -2,7 +2,6 @@ import importlib
 import logging
 import os
 import sys
-from pathlib import Path
 
 import pytest
 
@@ -23,7 +22,8 @@ def assert_single_deprecation(record: pytest.WarningsRecorder, replacement: str)
     assert record[0].filename == __file__
 
 
-def test_overwrite_mode():
+def test_overwrite_mode_values_are_the_choices_in_declaration_order():
+    """The deprecated values() still lists every mode's string value in declaration order."""
     with deprecated('OverwritePolicy'):
         assert testee.OverwriteMode.values() == ('always', 'never', 'prompt', 'rename')
 
@@ -46,66 +46,50 @@ def test_overwrite_mode_members_and_fresh_package_import_do_not_warn(monkeypatch
     assert [mode.value for mode in fresh.OverwriteMode] == ['always', 'never', 'prompt', 'rename']
 
 
-@pytest.mark.parametrize('user_input', ['y', 'Y'])
-def test_user_confirms_overwrite_positive(mocker, user_input):
+@pytest.mark.parametrize(('user_input', 'expected'), [('y', True), ('Y', True), (' y ', True), ('n', False), ('N', False), ('', False), ('yes', False)])
+def test_user_confirms_overwrite_accepts_only_y(user_input, expected, mocker, tmp_path):
+    """One prompt names the path, and only a `y` in either case confirms."""
+    path = tmp_path / 'out.bin'
     mock_input = mocker.patch('builtins.input', return_value=user_input)
     with deprecated():
-        assert testee.user_confirms_overwrite(Path("/dummy/file.path"))
+        assert testee.user_confirms_overwrite(path) is expected
     mock_input.assert_called_once()
+    assert str(path) in mock_input.call_args.args[0]
 
 
-@pytest.mark.parametrize('user_input', ['n', 'N', ''])
-def test_user_confirms_overwrite_negative(mocker, user_input):
-    mock_input = mocker.patch('builtins.input', return_value=user_input)
-    with deprecated():
-        assert not testee.user_confirms_overwrite(Path("/dummy/file.path"))
-    mock_input.assert_called_once()
-
-
-def test_user_confirms_overwrite_warns_once_naming_overwrite_policy(mocker):
+def test_user_confirms_overwrite_warns_once_naming_overwrite_policy(mocker, tmp_path):
     """user_confirms_overwrite emits one DeprecationWarning that points to OverwritePolicy.resolve."""
     mocker.patch('builtins.input', return_value='y')
     with pytest.warns(DeprecationWarning) as record:
-        testee.user_confirms_overwrite(Path("/dummy/file.path"))
+        testee.user_confirms_overwrite(tmp_path / 'out.bin')
     assert_single_deprecation(record, 'OverwritePolicy.resolve')
 
 
-def test_overwrite_existing_path_path_does_not_exist(mocker):
-    mocker.patch.object(Path, 'exists', return_value=False)
+@pytest.mark.parametrize('mode', list(testee.OverwriteMode))
+def test_overwrite_existing_path_missing_path_raises_file_not_found(mode, mocker, tmp_path):
+    """Every mode rejects a path at which nothing exists, without a prompt."""
+    mock_input = mocker.patch('builtins.input', return_value='y')
     with pytest.raises(FileNotFoundError), deprecated():
-        testee.overwrite_existing_path(Path("/dummy/file.path"), testee.OverwriteMode.ALWAYS)
+        testee.overwrite_existing_path(tmp_path / 'missing.bin', mode)
+    mock_input.assert_not_called()
 
 
-def test_overwrite_existing_path_always(mocker):
-    mocker.patch.object(Path, 'exists', return_value=True)
+@pytest.mark.parametrize(('mode', 'user_input', 'expected'), [
+    (testee.OverwriteMode.ALWAYS, None, True),
+    (testee.OverwriteMode.NEVER, None, False),
+    (testee.OverwriteMode.PROMPT, 'y', True),
+    (testee.OverwriteMode.PROMPT, 'n', False),
+    (testee.OverwriteMode.RENAME, None, False),
+])
+def test_overwrite_existing_path_decides_by_mode_and_leaves_the_file_alone(mode, user_input, expected, mocker, tmp_path):
+    """Only ALWAYS and a confirmed PROMPT approve overwriting, only PROMPT asks, and the file is not touched."""
+    path = tmp_path / 'out.bin'
+    path.write_bytes(b'old')
+    mock_input = mocker.patch('builtins.input', return_value=user_input)
     with deprecated():
-        assert testee.overwrite_existing_path(Path("/dummy/file.path"), testee.OverwriteMode.ALWAYS)
-
-
-def test_overwrite_existing_path_never(mocker):
-    mocker.patch.object(Path, 'exists', return_value=True)
-    with deprecated():
-        assert not testee.overwrite_existing_path(Path("/dummy/file.path"), testee.OverwriteMode.NEVER)
-
-
-def test_overwrite_existing_path_prompt_positive(mocker):
-    mocker.patch.object(Path, 'exists', return_value=True)
-    mocker.patch.object(testee, '_user_confirms_overwrite', return_value=True)
-    with deprecated():
-        assert testee.overwrite_existing_path(Path("/dummy/file.path"), testee.OverwriteMode.PROMPT)
-
-
-def test_overwrite_existing_path_prompt_negative(mocker):
-    mocker.patch.object(Path, 'exists', return_value=True)
-    mocker.patch.object(testee, '_user_confirms_overwrite', return_value=False)
-    with deprecated():
-        assert not testee.overwrite_existing_path(Path("/dummy/file.path"), testee.OverwriteMode.PROMPT)
-
-
-def test_overwrite_existing_path_rename(mocker):
-    mocker.patch.object(Path, 'exists', return_value=True)
-    with deprecated():
-        assert not testee.overwrite_existing_path(Path("/dummy/file.path"), testee.OverwriteMode.RENAME)
+        assert testee.overwrite_existing_path(path, mode) is expected
+    assert mock_input.call_count == (0 if user_input is None else 1)
+    assert path.read_bytes() == b'old'
 
 
 @pytest.mark.parametrize(('mode', 'user_input', 'expected'), [

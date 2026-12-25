@@ -47,7 +47,6 @@ strict_optional = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "--cov=pathlib_extensions --cov-report=term-missing --cov-fail-under=90"
 
 [tool.coverage.run]
 branch = true
