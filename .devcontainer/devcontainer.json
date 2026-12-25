@@ -21,10 +21,10 @@
         "CLAUDE_CONFIG_DIR": "/home/vscode/persist/claude",
         "CODEX_HOME": "/home/vscode/persist/codex"
     },
-    // The creation hook makes .venv and installs the agent CLIs in ~/.local/bin.
+    // The creation hook makes ~/.venv and installs the agent CLIs in ~/.local/bin.
     // This is remoteEnv, because containerEnv cannot extend an existing PATH.
     "remoteEnv": {
-        "PATH": "${containerWorkspaceFolder}/.venv/bin:${containerEnv:PATH}:/home/vscode/.local/bin"
+        "PATH": "/home/vscode/.venv/bin:${containerEnv:PATH}:/home/vscode/.local/bin"
     },
     // A new volume belongs to root. The editor can connect before postCreateCommand ends, so change the owner here.
     "onCreateCommand": "sudo chown vscode:vscode /home/vscode/persist /home/vscode/.gemini",

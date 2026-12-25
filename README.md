@@ -8,10 +8,10 @@ Utilities to make working with Python's built-in pathlib easier.
 
 Development happens in the dev container of this repository. Its creation hook installs two things:
 
-- The package in editable mode, with the development dependencies, in the virtual environment `.venv`. To repeat that step, run `pip install -e '.[dev]'`.
+- The package in editable mode, with the development dependencies, in the virtual environment `~/.venv`. To repeat that step, run `pip install -e '.[dev]'`.
 - Claude Code, Codex and Antigravity CLI. To repeat that step, run `scripts/install-agent-clis.sh`.
 
-The container puts `.venv/bin` first on `PATH`, so `python`, `pytest` and the gates use that environment. Each rebuild of the container creates `.venv` again.
+The container puts `~/.venv/bin` first on `PATH`, so `python`, `pytest` and the gates use that environment. It lies outside the checkout, so a rebuild never touches an environment that the host keeps there.
 
 The project installs its dependencies with `pip` and has no `uv.lock`. The synced script `scripts/update-dependencies.sh` needs `uv`, so this project does not use it.
 
