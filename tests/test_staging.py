@@ -309,31 +309,33 @@ def test_staged_file_rejects_path_through_symlink_loop(policy, tmp_path):
     assert entries(tmp_path) == ['loop', 'out.bin']
 
 
-def test_staged_file_always_through_link_with_missing_directory_leaves_the_link_working(tmp_path):
-    """A missing directory in front of a `..` in a link's target is created, so the link leads to the replaced file."""
+@pytest.mark.skipif(os.name == 'nt', reason='Windows drops a component before a `..` without looking at it')
+@pytest.mark.parametrize(('target', 'via_link'), [
+    ('missing/../out.bin', False),
+    ('missing/../new.bin', False),
+    ('missing/../loop/../out.bin', False),
+    ('missing/../out.bin', True),
+    ('missing/../new.bin', True),
+    ('missing/../loop/../out.bin', True),
+    ('missing/../out.bin/', True),
+    ('missing/../out.bin/.', True),
+    ('out.bin/', True),
+])
+@pytest.mark.parametrize('policy', list(OverwritePolicy))
+def test_staged_file_rejects_path_that_the_os_cannot_follow(policy, target, via_link, tmp_path):
+    """A path that leads nowhere for the OS is rejected, even if it would resolve to a file, which stays as it was."""
+    (tmp_path / 'loop').symlink_to('loop')
     out = tmp_path / 'out.bin'
     out.write_bytes(b'old')
-    link = tmp_path / 'link.bin'
-    link.symlink_to(Path('missing', '..', 'out.bin'))
-    with testee.StagedFile(link, OverwritePolicy.ALWAYS) as staged:
-        assert staged.target == out
-        staged.path.write_bytes(b'new')
-    assert link.is_symlink()
-    assert link.read_bytes() == out.read_bytes() == b'new'
-
-
-@pytest.mark.parametrize(('policy', 'published'), [('never', None), ('rename', 'out.1.bin')])
-def test_staged_file_keeps_read_only_file_behind_link_with_missing_directory(policy, published, tmp_path):
-    """NEVER and RENAME keep a read-only file also behind a link that passes a missing directory."""
-    out = tmp_path / 'out.bin'
-    out.write_bytes(b'old')
-    out.chmod(0o400)
-    link = tmp_path / 'link.bin'
-    link.symlink_to(Path('missing', '..', 'out.bin'))
-    with testee.StagedFile(link, OverwritePolicy(policy)) as staged:
-        staged.path.write_bytes(b'new')
-    assert staged.published == (tmp_path / published if published else None)
+    path = tmp_path / target
+    if via_link:
+        path = tmp_path / 'link.bin'
+        path.symlink_to(target)
+    before = entries(tmp_path)
+    with pytest.raises((FileNotFoundError, NotADirectoryError)), testee.StagedFile(path, policy):
+        pytest.fail('the body must not run')
     assert out.read_bytes() == b'old'
+    assert entries(tmp_path) == before
 
 
 @pytest.mark.parametrize('policy', list(OverwritePolicy))
@@ -348,19 +350,21 @@ def test_staged_file_creates_directory_behind_dangling_link_in_the_path(policy, 
 
 
 @pytest.mark.skipif(hasattr(os, 'geteuid') and os.geteuid() == 0, reason='Root may write to a read-only file')
-def test_staged_file_always_checks_the_file_that_a_changed_link_leads_to(mocker, tmp_path):
-    """If a link is redirected while the destination is checked, the file that would be replaced is still checked."""
+def test_staged_file_always_checks_the_resolved_file_if_the_link_changes(mocker, tmp_path):
+    """The file that would be replaced is checked itself, so a link that is redirected meanwhile cannot hide it."""
     protected = tmp_path / 'protected.bin'
     protected.write_bytes(b'old')
     protected.chmod(0o400)
     link = tmp_path / 'link.bin'
-    link.symlink_to('absent.bin')
+    link.symlink_to(protected.name)
     real_resolve = Path.resolve
 
     def resolve(self: Path, strict: bool = False) -> Path:
-        link.unlink()
-        link.symlink_to(protected.name)
-        return real_resolve(self, strict=strict)
+        target = real_resolve(self, strict=strict)
+        if self == link:
+            link.unlink()
+            link.symlink_to('absent.bin')
+        return target
 
     mocker.patch.object(Path, 'resolve', resolve)
     with pytest.raises(PermissionError), testee.StagedFile(link, OverwritePolicy.ALWAYS):
@@ -635,6 +639,34 @@ def test_staged_file_mode_restoration_failure_publishes_nothing_and_cleans_up(mo
     assert target.read_bytes() == b'old'
     assert mode_of(target) == mode
     assert entries(tmp_path) == ['hello.mp4']
+
+
+def test_staged_file_always_rejects_hard_linked_stage_that_needs_another_mode(tmp_path):
+    """All links of a file share its mode, so a staged hard link of a read-only file raises, and neither file changes."""
+    source = tmp_path / 'source.mp4'
+    source.write_bytes(b'new')
+    source.chmod(0o444)
+    mode = mode_of(source)
+    target = tmp_path / 'hello.mp4'
+    target.write_bytes(b'old')
+    with pytest.raises(OSError, match='hard link') as excinfo, testee.StagedFile(target, OverwritePolicy.ALWAYS) as staged:
+        staged.path.hardlink_to(source)
+    assert excinfo.value.errno == errno.EMLINK
+    assert staged.published is None
+    assert target.read_bytes() == b'old'
+    assert mode_of(source) == mode
+
+
+def test_staged_file_always_publishes_hard_linked_stage_with_the_same_mode(tmp_path):
+    """A staged hard link that already has the target's mode is published, and its source stays."""
+    source = tmp_path / 'source.mp4'
+    source.write_bytes(b'new')
+    target = tmp_path / 'hello.mp4'
+    target.write_bytes(b'old')
+    with testee.StagedFile(target, OverwritePolicy.ALWAYS) as staged:
+        staged.path.hardlink_to(source)
+    assert staged.published == target
+    assert target.read_bytes() == source.read_bytes() == b'new'
 
 
 def test_staged_file_replacement_failure_keeps_old_file_and_cleans_up(mocker, tmp_path):

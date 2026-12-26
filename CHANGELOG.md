@@ -32,6 +32,6 @@ The first tagged release. The changes are relative to version 0.0.1, which had n
 
 ### Fixes
 
-- `StagedFile` rejects a symlink loop on entry, before any work is done. It also rejects a path that leads through a loop, as in `loop/../file.txt`, instead of replacing `file.txt`.
-- If `StagedFile` creates or replaces a file, it also creates a missing directory in front of a `..`, as the OS needs. A symlink through such a directory then works afterwards.
+- `StagedFile` rejects a path that the OS cannot follow, before any work is done. Examples are a symlink loop, and `missing/../file.txt` without the directory `missing`. Such a path could replace `file.txt`.
+- `StagedFile` does not change the mode of another file that the staged file is a hard link of. If the mode would have to change, it raises `OSError`.
 - `prepare_output_file` checks an existing file behind a missing directory and a `..`, as in `missing/../file.txt`.

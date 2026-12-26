@@ -43,6 +43,9 @@ class StagedFile:
     body raises, nothing is published and the target is left untouched. The stage directory
     is removed on every exit. A process that is killed outright can leave it behind.
 
+    A destination that the OS cannot follow is rejected on entry, even if it would resolve to a
+    file. Examples are a symlink loop, and `missing/../file` without the directory `missing`.
+
     NEVER and RENAME publish in one step that never replaces a file. On Windows, that step is a rename.
     Elsewhere it is a hard link, because a rename there replaces an existing file. A filesystem
     without hard links, such as a macOS SMB mount, refuses it. With `rename_fallback`, NEVER then checks
@@ -126,6 +129,8 @@ class StagedFile:
 
         Raises:
             RuntimeError: If this instance was entered before.
+            FileNotFoundError: If the OS cannot follow the destination, because a directory in front
+                of a '..' is missing.
             NotAFileError: If the resolved target exists but is not a file.
             PermissionError: As raised by `_resolve_publication_target`.
             OSError: If the target cannot be checked, or the stage directory cannot be created.
@@ -218,21 +223,27 @@ def _resolve_publication_target(path: Path, policy: OverwritePolicy) -> tuple[Pa
         there yet or `policy` is not ALWAYS.
 
     Raises:
+        FileNotFoundError: If the OS cannot follow `path` to the target, because a directory in
+            front of a '..' is missing.
         NotAFileError: If the resolved target exists but is not a file.
         PermissionError: If the resolved target exists, is not writable and `policy` is
             ALWAYS, or its directory cannot accept the new entries that staging and
             publication need.
+        OSError: If the OS cannot follow `path` for another reason, such as a symlink loop.
     """
     keeping = policy is not OverwritePolicy.ALWAYS
-    # Reject a path that the OS cannot follow, because resolve() drops a symlink loop in front of a '..'.
+    # Reject a symlink loop before anything is created. A missing path is checked again below.
     with contextlib.suppress(FileNotFoundError):
         _get_mode(path)
     target = path.resolve()
-    # A file that will be kept is only checked to be a file; its own write permission is irrelevant.
-    if not (keeping and target.is_file()):
+    # resolve() drops a loop or a missing directory in front of a '..', and also the end of a link such as 'file/'. The
+    # OS does not, so `path` can lead nowhere although the target exists. The path as given is therefore checked too.
+    if keeping and target.is_file():
+        # A file that will be kept is only checked to be a file; its own write permission is irrelevant.
+        _get_mode(path)
+    else:
         prepare_output_file(target)
-        # Create a missing directory in front of a '..' too, so that the path as given leads to the target.
-        prepare_output_file(path)
+        prepare_output_file(path, create=False)
     # The stage is created beside the target and then linked or renamed over it, so the directory
     # must accept new entries even when an existing target is itself writable in place.
     prepare_output_dir(target.parent, create=False)
@@ -284,9 +295,12 @@ def _publish_staged_file(
         FileExistsError: If create-if-absent under NEVER collides with something other than
             a file.
         OSError: If mode restoration, linking (including unsupported hard links) or
-            replacement fails.
+            replacement fails, or if the stage has another hard link and needs another mode.
     """
     if mode is not None:
+        status = stage.stat()
+        if status.st_nlink > 1 and stat.S_IMODE(status.st_mode) != mode:
+            raise OSError(errno.EMLINK, "Another hard link of the staged file would get the target's mode too", str(stage))
         stage.chmod(mode)
     if policy is OverwritePolicy.ALWAYS:
         stage.replace(target)
