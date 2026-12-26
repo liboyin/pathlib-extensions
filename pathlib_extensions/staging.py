@@ -13,6 +13,7 @@ from pathlib_extensions.naming import get_numbered_path
 from pathlib_extensions.overwrite import OverwritePolicy
 from pathlib_extensions.prepare import (
     NotAFileError,
+    _get_mode,
     prepare_output_dir,
     prepare_output_file,
 )
@@ -172,13 +173,14 @@ class StagedFile:
         """
         Remove the stage directory, with a stage file that was not published.
 
-        Windows refuses to delete a read-only file, so the stage file is made writable there first. A
-        published file is not affected, because Windows publishes by a rename, which leaves no second link.
+        Windows refuses to delete a read-only file, so the stage file is made writable there first. If the
+        body made it a hard link of another file, it stays read-only, because all links share that attribute.
         """
         assert self._stage_dir is not None  # set by __enter__
         if _ON_WINDOWS:
             with contextlib.suppress(OSError):
-                if stat.S_ISREG(self.path.lstat().st_mode):
+                status = self.path.lstat()
+                if stat.S_ISREG(status.st_mode) and status.st_nlink == 1:
                     self.path.chmod(stat.S_IREAD | stat.S_IWRITE)
         shutil.rmtree(self._stage_dir, ignore_errors=ignore_errors)
 
@@ -222,11 +224,15 @@ def _resolve_publication_target(path: Path, policy: OverwritePolicy) -> tuple[Pa
             publication need.
     """
     keeping = policy is not OverwritePolicy.ALWAYS
-    # Prepare the path as given, before resolve() can drop a missing directory or a symlink loop in front of a '..'.
-    # A file that will be kept is only checked to be a file; its own write permission is irrelevant.
-    if not (keeping and path.is_file()):
-        prepare_output_file(path)
+    # Reject a path that the OS cannot follow, because resolve() drops a symlink loop in front of a '..'.
+    with contextlib.suppress(FileNotFoundError):
+        _get_mode(path)
     target = path.resolve()
+    # A file that will be kept is only checked to be a file; its own write permission is irrelevant.
+    if not (keeping and target.is_file()):
+        prepare_output_file(target)
+        # Create a missing directory in front of a '..' too, so that the path as given leads to the target.
+        prepare_output_file(path)
     # The stage is created beside the target and then linked or renamed over it, so the directory
     # must accept new entries even when an existing target is itself writable in place.
     prepare_output_dir(target.parent, create=False)

@@ -309,18 +309,63 @@ def test_staged_file_rejects_path_through_symlink_loop(policy, tmp_path):
     assert entries(tmp_path) == ['loop', 'out.bin']
 
 
-@pytest.mark.parametrize(('policy', 'expected'), [('always', b'new'), ('never', b'old'), ('rename', b'old')])
-def test_staged_file_through_link_with_missing_directory_leaves_the_link_working(policy, expected, tmp_path):
-    """A missing directory in front of a `..` in a link's target is created, so the link leads to the file that the policy treats."""
+def test_staged_file_always_through_link_with_missing_directory_leaves_the_link_working(tmp_path):
+    """A missing directory in front of a `..` in a link's target is created, so the link leads to the replaced file."""
     out = tmp_path / 'out.bin'
     out.write_bytes(b'old')
     link = tmp_path / 'link.bin'
     link.symlink_to(Path('missing', '..', 'out.bin'))
-    with testee.StagedFile(link, OverwritePolicy(policy)) as staged:
+    with testee.StagedFile(link, OverwritePolicy.ALWAYS) as staged:
         assert staged.target == out
         staged.path.write_bytes(b'new')
     assert link.is_symlink()
-    assert link.read_bytes() == out.read_bytes() == expected
+    assert link.read_bytes() == out.read_bytes() == b'new'
+
+
+@pytest.mark.parametrize(('policy', 'published'), [('never', None), ('rename', 'out.1.bin')])
+def test_staged_file_keeps_read_only_file_behind_link_with_missing_directory(policy, published, tmp_path):
+    """NEVER and RENAME keep a read-only file also behind a link that passes a missing directory."""
+    out = tmp_path / 'out.bin'
+    out.write_bytes(b'old')
+    out.chmod(0o400)
+    link = tmp_path / 'link.bin'
+    link.symlink_to(Path('missing', '..', 'out.bin'))
+    with testee.StagedFile(link, OverwritePolicy(policy)) as staged:
+        staged.path.write_bytes(b'new')
+    assert staged.published == (tmp_path / published if published else None)
+    assert out.read_bytes() == b'old'
+
+
+@pytest.mark.parametrize('policy', list(OverwritePolicy))
+def test_staged_file_creates_directory_behind_dangling_link_in_the_path(policy, tmp_path):
+    """If a directory of the destination is a link to a missing directory, that directory is created."""
+    latest = tmp_path / 'latest'
+    latest.symlink_to('run-1', target_is_directory=True)
+    with testee.StagedFile(latest / 'report.txt', policy) as staged:
+        staged.path.write_bytes(b'new')
+    assert staged.published == tmp_path / 'run-1' / 'report.txt'
+    assert latest.is_symlink() and (latest / 'report.txt').read_bytes() == b'new'
+
+
+@pytest.mark.skipif(hasattr(os, 'geteuid') and os.geteuid() == 0, reason='Root may write to a read-only file')
+def test_staged_file_always_checks_the_file_that_a_changed_link_leads_to(mocker, tmp_path):
+    """If a link is redirected while the destination is checked, the file that would be replaced is still checked."""
+    protected = tmp_path / 'protected.bin'
+    protected.write_bytes(b'old')
+    protected.chmod(0o400)
+    link = tmp_path / 'link.bin'
+    link.symlink_to('absent.bin')
+    real_resolve = Path.resolve
+
+    def resolve(self: Path, strict: bool = False) -> Path:
+        link.unlink()
+        link.symlink_to(protected.name)
+        return real_resolve(self, strict=strict)
+
+    mocker.patch.object(Path, 'resolve', resolve)
+    with pytest.raises(PermissionError), testee.StagedFile(link, OverwritePolicy.ALWAYS):
+        pytest.fail('the body must not run')
+    assert protected.read_bytes() == b'old'
 
 
 @create_if_absent_both_ways
@@ -358,6 +403,20 @@ def test_staged_file_removes_read_only_stage_that_is_not_published(outcome, tmp_
     assert target.read_bytes() == b'competitor'
     assert not mode_of(target) & stat.S_IWRITE
     assert entries(tmp_path) == ['hello.mp4']
+
+
+def test_staged_file_cleanup_never_changes_file_that_the_stage_links_to(monkeypatch, tmp_path):
+    """If the body stages a hard link of a read-only file, the cleanup for Windows leaves that file read-only."""
+    monkeypatch.setattr(testee, '_ON_WINDOWS', True)
+    source = tmp_path / 'source.mp4'
+    source.write_bytes(b'source')
+    source.chmod(0o444)
+    mode = mode_of(source)
+    with pytest.raises(ValueError, match='failed'), testee.StagedFile(tmp_path / 'hello.mp4', OverwritePolicy.NEVER) as staged:
+        staged.path.hardlink_to(source)
+        raise ValueError('failed')
+    assert source.read_bytes() == b'source'
+    assert mode_of(source) == mode
 
 
 @create_if_absent_both_ways
