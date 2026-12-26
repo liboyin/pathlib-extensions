@@ -96,6 +96,18 @@ def test_staged_file_accepts_str(policy, tmp_path):
     assert target.read_bytes() == b'new'
 
 
+@pytest.mark.parametrize('ending', ['/', '/.'])
+@pytest.mark.parametrize('policy', list(OverwritePolicy))
+def test_staged_file_rejects_str_that_names_a_directory(policy, ending, tmp_path):
+    """A string that ends like a directory never stands for the file of that name, which stays as it was."""
+    out = tmp_path / 'out'
+    out.write_bytes(b'old')
+    with pytest.raises(NotAFileError):
+        testee.StagedFile(f'{out}{ending}', policy)
+    assert out.read_bytes() == b'old'
+    assert entries(tmp_path) == ['out']
+
+
 def test_staged_file_stages_a_fresh_path_named_like_the_target_beside_it(tmp_path):
     """The body gets a not-yet-existing path named like the target, in a hidden directory beside it."""
     target = tmp_path / 'hello.en.srt'
@@ -332,10 +344,21 @@ def test_staged_file_rejects_path_that_the_os_cannot_follow(policy, target, via_
         path = tmp_path / 'link.bin'
         path.symlink_to(target)
     before = entries(tmp_path)
-    with pytest.raises((FileNotFoundError, NotADirectoryError)), testee.StagedFile(path, policy):
+    with pytest.raises((FileNotFoundError, NotADirectoryError, NotAFileError)), testee.StagedFile(path, policy):
         pytest.fail('the body must not run')
     assert out.read_bytes() == b'old'
     assert entries(tmp_path) == before
+
+
+@pytest.mark.parametrize('ending', [os.sep, os.sep + '.'])
+@pytest.mark.parametrize('policy', list(OverwritePolicy))
+def test_staged_file_rejects_dangling_link_to_directory_path(policy, ending, tmp_path):
+    """A dangling link that can only lead to a directory is rejected, instead of a file being published at its target."""
+    link = tmp_path / 'latest'
+    link.symlink_to('run' + ending)
+    with pytest.raises(NotAFileError), testee.StagedFile(link, policy):
+        pytest.fail('the body must not run')
+    assert entries(tmp_path) == ['latest']
 
 
 @pytest.mark.parametrize('policy', list(OverwritePolicy))

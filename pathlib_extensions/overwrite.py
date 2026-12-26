@@ -4,7 +4,7 @@ from enum import StrEnum
 from pathlib import Path
 
 from pathlib_extensions.naming import get_first_available_path
-from pathlib_extensions.prepare import NotAFileError, _get_mode
+from pathlib_extensions.prepare import NotAFileError, _get_mode, _to_file_path
 
 __all__ = ['OverwritePolicy']
 
@@ -61,15 +61,15 @@ class OverwritePolicy(StrEnum):
             Path | None: Where to write, or None when an existing file must be kept.
 
         Raises:
-            NotAFileError: Under ALWAYS and NEVER, if something other than a file exists at
-                `path`, following symlinks.
+            NotAFileError: If `path` is a string such as 'out/', which can only name a directory.
+                Under ALWAYS and NEVER also if something other than a file exists at `path`,
+                following symlinks.
             FileExistsError: Under RENAME, if all `max_attempts` names are taken.
             ValueError: Under RENAME, if `max_attempts` is less than 1, or `path` is taken and
                 no stem character fits beside a numbered suffix within `max_length` bytes.
             OSError: If `path`, or under RENAME a candidate, cannot be checked.
         """
-        if isinstance(path, str):
-            path = Path(path)
+        path = _to_file_path(path)
         if self is OverwritePolicy.RENAME:
             available = get_first_available_path(path, max_length, max_attempts)
             if available != path:

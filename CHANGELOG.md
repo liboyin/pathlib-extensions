@@ -32,6 +32,7 @@ The first tagged release. The changes are relative to version 0.0.1, which had n
 
 ### Fixes
 
-- `StagedFile` rejects a path that the OS cannot follow, before any work is done. Examples are a symlink loop, and `missing/../file.txt` without the directory `missing`. Such a path could replace `file.txt`.
+- `StagedFile` rejects a path that the OS cannot follow, before the `with` block runs. Examples are a symlink loop, and `missing/../file.txt` without the directory `missing`. Such a path could replace `file.txt`.
+- `prepare_output_file` and `StagedFile` reject a dangling symlink to a path such as `out/`, which can only name a directory. `OverwritePolicy.resolve` and `StagedFile` reject such a string too.
 - `StagedFile` does not change the mode of another file that the staged file is a hard link of. If the mode would have to change, it raises `OSError`.
 - `prepare_output_file` checks an existing file behind a missing directory and a `..`, as in `missing/../file.txt`.

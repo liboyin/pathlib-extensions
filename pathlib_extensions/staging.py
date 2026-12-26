@@ -14,6 +14,7 @@ from pathlib_extensions.overwrite import OverwritePolicy
 from pathlib_extensions.prepare import (
     NotAFileError,
     _get_mode,
+    _to_file_path,
     prepare_output_dir,
     prepare_output_file,
 )
@@ -45,6 +46,7 @@ class StagedFile:
 
     A destination that the OS cannot follow is rejected on entry, even if it would resolve to a
     file. Examples are a symlink loop, and `missing/../file` without the directory `missing`.
+    Missing parents of the resolved target can already exist then, because they are created first.
 
     NEVER and RENAME publish in one step that never replaces a file. On Windows, that step is a rename.
     Elsewhere it is a hard link, because a rename there replaces an existing file. A filesystem
@@ -103,6 +105,7 @@ class StagedFile:
                 are unsupported.
 
         Raises:
+            NotAFileError: If `path` is a string such as 'out/', which can only name a directory.
             ValueError: If `name` is not a single plain path component: empty, `.` or `..`,
                 or containing a path separator or NUL, or on Windows a colon, which names a drive or
                 an alternate data stream.
@@ -113,7 +116,7 @@ class StagedFile:
                 raise ValueError(f'A stage file name must be a single path component: {name!r}')
         self.policy = policy
         self.published: Path | None = None
-        self._destination = Path(path)
+        self._destination = _to_file_path(path)
         self._name = name
         self._rename_fallback = rename_fallback
         self._mode: int | None = None

@@ -16,6 +16,24 @@ class SuffixError(Exception):
     """Raised when the file suffix does not meet the expected criteria."""
 
 
+def _names_directory(text: str) -> bool:
+    """Return whether a path such as 'out/' or 'out/.' can only name a directory. `Path` drops such an end."""
+    return os.path.basename(text) in ('', '.')
+
+
+def _to_file_path(p: str | Path) -> Path:
+    """Convert the path of a file to a `Path`, without taking 'out/' for a file at 'out'.
+
+    Raises:
+        NotAFileError: If `p` is a string that can only name a directory.
+    """
+    if isinstance(p, str):
+        if _names_directory(p):
+            raise NotAFileError(p)
+        p = Path(p)
+    return p
+
+
 def _get_mode(p: Path) -> int:
     """Return the `st_mode` of a path, following symlinks.
 
@@ -166,7 +184,8 @@ def prepare_output_file(p: str | Path, check_suffix: str | None = None, with_suf
     Raises:
         FileNotFoundError: If neither the target file nor its parent directory exists and `create` is
             False.
-        NotAFileError: If the target path exists but is not a file.
+        NotAFileError: If the target path exists but is not a file, or is a dangling symlink to a path such
+            as 'out/', which can only name a directory.
         NotADirectoryError: If one of the ancestors of the target file is not a directory.
         ValueError: If both `check_suffix` and `with_suffix` are specified.
         SuffixError: If the file suffix does not meet the expected criteria.
@@ -189,7 +208,10 @@ def prepare_output_file(p: str | Path, check_suffix: str | None = None, with_suf
     except FileNotFoundError:
         if p.is_symlink():
             # One link at a time, as the OS does. resolve() would drop a missing directory before a '..'.
-            prepare_output_file(p.parent / p.readlink(), create=create)
+            target = os.readlink(p)
+            if _names_directory(target):
+                raise NotAFileError(p)
+            prepare_output_file(p.parent / target, create=create)
         else:
             prepare_output_dir(p.parent, create)
             # A directory that was missing before a '..' hid what follows. Now that it exists, check that entry.

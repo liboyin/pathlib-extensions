@@ -29,6 +29,15 @@ def test_overwrite_policy_resolve_accepts_str(policy, tmp_path):
     assert policy.resolve(str(path)) == expected[policy]
 
 
+@pytest.mark.parametrize('ending', ['/', '/.'])
+@pytest.mark.parametrize('policy', list(testee.OverwritePolicy))
+def test_overwrite_policy_resolve_rejects_str_that_names_a_directory(policy, ending, tmp_path):
+    """A string that ends like a directory never stands for the file of that name, which a Path would make of it."""
+    (tmp_path / 'out').write_bytes(b'old')
+    with pytest.raises(NotAFileError):
+        policy.resolve(f'{tmp_path / "out"}{ending}')
+
+
 @pytest.mark.parametrize('policy', list(testee.OverwritePolicy))
 def test_overwrite_policy_resolve_returns_absent_path_silently(policy, tmp_path, package_logs):
     """Every policy writes to a path with nothing at it, without a log message or any filesystem change."""

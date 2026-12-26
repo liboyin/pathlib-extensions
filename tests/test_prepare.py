@@ -422,6 +422,17 @@ def test_prepare_output_file_dangling_symlink_is_followed_as_the_os_does(targets
     assert link.is_symlink() and link.read_bytes() == b'new'
 
 
+@pytest.mark.parametrize('target', ['missing/', 'missing/.', 'sub/missing/'])
+def test_prepare_output_file_dangling_symlink_to_directory_path_raises_not_a_file(target, tmp_path):
+    """A dangling link whose text can only name a directory is rejected, because no file can be written through it."""
+    link = tmp_path / 'link.txt'
+    link.symlink_to(target.replace('/', os.sep))
+    with pytest.raises(testee.NotAFileError) as excinfo:
+        testee.prepare_output_file(link)
+    assert excinfo.value.args == (link,)
+    assert [p.name for p in tmp_path.iterdir()] == ['link.txt']
+
+
 def test_prepare_output_file_dangling_symlink_without_create_raises_file_not_found(tmp_path):
     """A dangling link whose target has no directory is rejected, without creating it, when creation is disabled."""
     link = tmp_path / 'link.txt'
