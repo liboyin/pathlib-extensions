@@ -19,6 +19,7 @@ The first tagged release. The changes are relative to version 0.0.1, which had n
   - The name of a Windows device gets an underscore, so `nul.txt` becomes `nul_.txt`.
 - `truncate_filename` drops a dot or a space that a cut leaves at the end of a name.
 - The checks of `prepare` report the actual problem instead of a missing path. This covers a path below a regular file, a symlink loop and a directory that the user cannot search.
+- `prepare_input_file`, `prepare_output_file` and `OverwritePolicy.resolve` raise `NotAFileError` for a string such as `out/`, which can only name a directory. They dropped the separator and used the file `out`.
 - `prepare_output_file` rejects a symlink loop, and it prepares the directory of a dangling symlink's target.
 - The extra `dev` is gone, so `pip install 'pathlib-extensions[dev]'` no longer installs the development tools. In a checkout, run `uv sync --locked`.
 - The license is AGPL-3.0. Version 0.0.1 named none.
@@ -33,6 +34,6 @@ The first tagged release. The changes are relative to version 0.0.1, which had n
 ### Fixes
 
 - `StagedFile` rejects a path that the OS cannot follow, before the `with` block runs. Examples are a symlink loop, and `missing/../file.txt` without the directory `missing`. Such a path could replace `file.txt`.
-- `prepare_output_file` and `StagedFile` reject a dangling symlink to a path such as `out/`, which can only name a directory. `OverwritePolicy.resolve` and `StagedFile` reject such a string too.
+- `prepare_output_file` and `StagedFile` reject a dangling symlink to a path such as `out/`, which can only name a directory.
 - `StagedFile` does not change the mode of another file that the staged file is a hard link of. If the mode would have to change, it raises `OSError`.
 - `prepare_output_file` checks an existing file behind a missing directory and a `..`, as in `missing/../file.txt`.

@@ -106,7 +106,8 @@ def prepare_input_file(p: str | Path, check_suffix: str | None = None, with_suff
 
     Raises:
         FileNotFoundError: If the target path does not exist.
-        NotAFileError: If the target path exists but is not a file.
+        NotAFileError: If the target path exists but is not a file, or is a string such as 'in/', which can
+            only name a directory.
         SuffixError: If the file suffix does not meet the expected criteria.
         ValueError: If both `check_suffix` and `with_suffix` are specified.
         NotADirectoryError: If one of the ancestors of the target path is not a directory.
@@ -114,8 +115,7 @@ def prepare_input_file(p: str | Path, check_suffix: str | None = None, with_suff
             the target file.
         OSError: If the target path cannot be checked for another reason, such as a symlink loop.
     """
-    if isinstance(p, str):
-        p = Path(p)
+    p = _to_file_path(p)
     if check_suffix is not None:
         if with_suffix is not None:
             raise ValueError('At most one of check_suffix and with_suffix can be specified')
@@ -184,8 +184,8 @@ def prepare_output_file(p: str | Path, check_suffix: str | None = None, with_suf
     Raises:
         FileNotFoundError: If neither the target file nor its parent directory exists and `create` is
             False.
-        NotAFileError: If the target path exists but is not a file, or is a dangling symlink to a path such
-            as 'out/', which can only name a directory.
+        NotAFileError: If the target path exists but is not a file. Also if it is a string such as 'out/',
+            which can only name a directory, or a dangling symlink to such a path.
         NotADirectoryError: If one of the ancestors of the target file is not a directory.
         ValueError: If both `check_suffix` and `with_suffix` are specified.
         SuffixError: If the file suffix does not meet the expected criteria.
@@ -194,8 +194,7 @@ def prepare_output_file(p: str | Path, check_suffix: str | None = None, with_suf
             existing file is checked for in-place writing only: its directory may be read-only.
         OSError: If the target path cannot be checked for another reason, such as a symlink loop.
     """
-    if isinstance(p, str):
-        p = Path(p)
+    p = _to_file_path(p)
     if check_suffix is not None:
         if with_suffix is not None:
             raise ValueError('At most one of check_suffix and with_suffix can be specified')

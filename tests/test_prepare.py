@@ -119,6 +119,15 @@ def test_prepare_input_file_accepts_str(tmp_path):
     assert testee.prepare_input_file(str(p)) == p
 
 
+@pytest.mark.parametrize('ending', ['/', '/.'])
+@pytest.mark.parametrize('options', [{}, {'check_suffix': '.txt'}, {'with_suffix': '.txt'}], ids=['plain', 'check', 'change'])
+def test_prepare_input_file_str_that_names_a_directory_raises_not_a_file(options, ending, tmp_path):
+    """A string that ends like a directory never stands for the file of that name, with every suffix option."""
+    p = make_file(tmp_path / 'in.txt')
+    with pytest.raises(testee.NotAFileError):
+        testee.prepare_input_file(f'{p}{ending}', **options)
+
+
 def test_prepare_input_file_directory_raises_not_a_file(tmp_path):
     """A directory is not accepted as a file."""
     with pytest.raises(testee.NotAFileError):
@@ -265,6 +274,15 @@ def test_prepare_output_file_returns_existing_file_unchanged(tmp_path):
     assert testee.prepare_output_file(p) is p
     assert testee.prepare_output_file(str(p)) == p
     assert p.read_bytes() == b'keep'
+
+
+@pytest.mark.parametrize('ending', ['/', '/.'])
+@pytest.mark.parametrize('options', [{}, {'check_suffix': '.txt'}, {'with_suffix': '.txt'}], ids=['plain', 'check', 'change'])
+def test_prepare_output_file_str_that_names_a_directory_raises_not_a_file(options, ending, tmp_path):
+    """A string that ends like a directory never stands for a file of that name, and no directory is created for it."""
+    with pytest.raises(testee.NotAFileError):
+        testee.prepare_output_file(f'{tmp_path / "sub" / "out.txt"}{ending}', **options)
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_prepare_output_file_directory_raises_not_a_file(tmp_path):
