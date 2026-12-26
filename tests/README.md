@@ -17,11 +17,18 @@ This file owns the conventions for the tests of this project. [WORKFLOW.md](../W
 - Test a filesystem contract with real operations on test-owned files. Where relevant, include link targets, permissions, collisions and the cleanup after a failure.
 - Use a mock to inject a fault or to replace a capability that is not available. A mock alone does not show that filesystem behavior works.
 
+## Platforms
+
+- The tests run on Linux, macOS and Windows. A test that cannot run on one of them skips there with a reason.
+- Windows keeps only the write bit of a mode. Read a mode back after `chmod`, and compare with that value.
+- Pass a `Path` to `symlink_to` if the target has several components. Windows cannot follow a link whose text holds a `/`.
+- Before you rely on a new assumption about Windows, run the test there, because a mock cannot confirm it.
+
 ## Owned state
 
 - Each test keeps every file that it reads or writes under its own `tmp_path`. This includes the targets of symlinks and hard links, and it holds on failure paths too.
 - Use fixtures that own their teardown, such as `tmp_path` and `monkeypatch`. Leave no file, environment variable or change of the working directory behind.
-- A test that removes a permission restores it before it ends, so that pytest can delete the directory.
+- A test that needs an enforced permission uses the `restrict` fixture. It changes a mode, restores access after the test, and skips the test where modes are not enforced, such as on Windows or for root.
 - The `package_logs` fixture captures the records of every module's logger. Use it to assert a message, or to assert that nothing is logged.
 - `pytest-randomly` sets a random order. A failure that depends on the order is a defect, not a flake.
 

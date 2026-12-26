@@ -7,14 +7,25 @@ __all__ = ['build_filename', 'get_extension_suffix', 'get_first_available_path',
 logger = logging.getLogger(__name__)
 
 
-_RESERVED_CHARS = re.compile(r'[\\/*?:"<>|\x00]')
+_RESERVED_CHARS = re.compile(r'[\\/*?:"<>|\x00-\x1f]')
+
+_RESERVED_ENDINGS = '. '
+"""Characters that Windows silently drops from the end of a name, so that the file gets another name."""
+
+_DEVICE_NAMES = frozenset(
+    ['CON', 'PRN', 'AUX', 'NUL', 'CONIN$', 'CONOUT$']
+    + [f'{port}{number}' for port in ('COM', 'LPT') for number in '123456789\xb9\xb2\xb3']
+)
+"""Names of Windows devices, as `ntpath.isreserved` lists them. Data that is written to `NUL` is lost."""
 
 
 def replace_os_reserved_chars(text: str, replacement: str = '_') -> str:
     """
     Replace OS-reserved characters in a string with a specified replacement.
 
-    Should work on Windows, Linux, and macOS. NUL counts as reserved, because no OS accepts it in a path.
+    The reserved characters are those of Windows, including the control characters U+0000 to U+001F. They
+    are the same on every OS, so that a name does not depend on where it was made. This replaces characters
+    only: `build_filename` also handles names that Windows reserves as a whole.
 
     Args:
         text (str): The input text.
@@ -63,7 +74,8 @@ def _fit_stem(stem: str, kept: str, max_length: int) -> str | None:
     """
     Join `stem` and `kept`, truncating only `stem` so the name fits in `max_length` bytes.
 
-    The stem is cut at a UTF-8 character boundary; `kept` is always kept whole.
+    The stem is cut at a UTF-8 character boundary; `kept` is always kept whole. If `kept` is empty, the
+    stem also loses trailing dots and spaces, which Windows would drop from the name.
 
     Args:
         stem (str): Text that may be truncated.
@@ -78,6 +90,8 @@ def _fit_stem(stem: str, kept: str, max_length: int) -> str | None:
     # Cutting the encoded stem can split a multi-byte character.
     # Decoding with errors='ignore' drops only that incomplete trailing character.
     stem = stem.encode('utf-8')[:max(stem_max_bytes_length, 0)].decode('utf-8', errors='ignore')
+    if not kept:
+        stem = stem.rstrip(_RESERVED_ENDINGS)
     name = stem + kept
     # '.' and '..' would turn the result into a directory path.
     if not stem or name in ('.', '..'):
@@ -91,7 +105,8 @@ def truncate_filename(path: str | Path, max_length: int = 255) -> Path:
 
     The trailing run of extension-like suffixes (a dot followed by ASCII letters or digits,
     such as `.mp4` or `.tar.gz`) is kept; the rest of the name is truncated as stem text at
-    a UTF-8 character boundary. Directory components are never changed.
+    a UTF-8 character boundary. A truncated name without a kept suffix never ends in a dot or a space,
+    which Windows would drop. Directory components are never changed, and neither is a name that fits.
 
     Args:
         path (str | Path): The path to process.
@@ -187,6 +202,11 @@ def get_first_available_path(path: str | Path, max_length: int = 255, max_attemp
     raise FileExistsError(f'No available path within {max_attempts} attempts: {path}')
 
 
+def _is_device_name(name: str) -> bool:
+    """Return whether Windows reserves `name` for a device, whatever follows its first dot."""
+    return name.partition('.')[0].rstrip(' ').upper() in _DEVICE_NAMES
+
+
 def build_filename(text: str, suffix: str = '', *, tag: str = '', max_length: int = 255, replacement: str = '_') -> str:
     """
     Build a filename from free text, such as a title, that fits in `max_length` bytes.
@@ -196,6 +216,11 @@ def build_filename(text: str, suffix: str = '', *, tag: str = '', max_length: in
     kept whole, so an identifier such as ' [abc123]' survives truncation. Unlike
     `truncate_filename`, no suffix is inferred from dots in `text`. `tag` and `suffix` are
     used verbatim, so callers must pass text that is already safe in a filename.
+
+    The name is also valid on Windows, and the same on every OS. A name without `tag` and `suffix`
+    therefore loses its trailing dots and spaces, so 'etc.' becomes 'etc'. `replacement` is inserted into
+    the name of a Windows device, so 'nul' with the suffix '.txt' becomes 'nul_.txt'. If `replacement`
+    itself cannot make such a name valid, an underscore is inserted instead.
 
     Args:
         text (str): Free text forming the start of the name.
@@ -208,14 +233,20 @@ def build_filename(text: str, suffix: str = '', *, tag: str = '', max_length: in
         str: The filename, without any directory component.
 
     Raises:
-        ValueError: If the name would keep no character of `text`, or would be '.' or '..'.
+        ValueError: If `replacement` contains an OS-reserved character, the name would keep no character
+            of `text`, or would be '.' or '..', or truncation leaves the name of a Windows device.
     """
     stem = replace_os_reserved_chars(text, replacement)
     kept = tag + suffix
+    if _is_device_name(stem + kept):
+        base, dot, rest = stem.partition('.')
+        separator = '_' if _is_device_name(base + replacement + dot + rest + kept) else replacement
+        stem = base + separator + dot + rest
     full_name = stem + kept
     name = _fit_stem(stem, kept, max_length)
-    if name is None:
+    # Truncation can also produce the name of a device.
+    if name is None or _is_device_name(name):
         raise ValueError(f'Not possible to build a filename that fits in {max_length} bytes: {full_name}')
-    if name != full_name:
+    if len(full_name.encode('utf-8')) > max_length:
         logger.info('Truncated filename: %s -> %s', full_name, name)
     return name

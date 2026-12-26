@@ -1,6 +1,9 @@
 import errno
 import logging
 import os
+import stat
+import subprocess
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -13,6 +16,34 @@ from pathlib_extensions.prepare import NotAFileError
 def entries(directory: Path) -> list[str]:
     """List a directory's entry names, sorted, to detect leftovers."""
     return sorted(p.name for p in directory.iterdir())
+
+
+def mode_of(path: Path) -> int:
+    """Return a file's permission bits. Windows keeps only the write bit, so read a mode back after `chmod`."""
+    return stat.S_IMODE(path.stat().st_mode)
+
+
+@pytest.fixture(params=['native', 'windows'])
+def _create_if_absent_by(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run a test with the platform's own way to publish, and on POSIX also with the way that Windows uses."""
+    if request.param == 'native':
+        return
+    if os.name == 'nt':
+        pytest.skip('The native way is the Windows way')
+    real_rename = Path.rename
+
+    def rename(self: Path, target: Path) -> Path:
+        if os.path.lexists(target):
+            raise FileExistsError(errno.EEXIST, 'Cannot create a file when that file already exists', str(target))
+        return real_rename(self, target)
+
+    monkeypatch.setattr(testee, '_ON_WINDOWS', True)
+    monkeypatch.setattr(Path, 'rename', rename)
+    monkeypatch.setattr(os, 'link', lambda *_: pytest.fail('Windows publishes without a hard link'))
+
+
+create_if_absent_both_ways = pytest.mark.usefixtures('_create_if_absent_by')
+uses_hard_links = pytest.mark.skipif(os.name == 'nt', reason='Windows publishes by a rename, without a hard link')
 
 
 @pytest.mark.parametrize('name', ['', '.', '..', 'a/b', '/video.mp4', 'video/', 'video\0.mp4'])
@@ -30,6 +61,26 @@ def test_staged_file_rejects_name_containing_alternative_separator(monkeypatch, 
     with pytest.raises(ValueError, match='single path component'):
         testee.StagedFile(tmp_path / 'hello.mp4', OverwritePolicy.ALWAYS, name='a\\b')
     assert entries(tmp_path) == []
+
+
+def test_staged_file_rejects_name_containing_colon_on_windows(monkeypatch, tmp_path):
+    """On Windows a colon names a drive or an alternate data stream, so it is rejected there only."""
+    monkeypatch.setattr(testee, '_ON_WINDOWS', True)
+    with pytest.raises(ValueError, match='single path component'):
+        testee.StagedFile(tmp_path / 'hello.mp4', OverwritePolicy.ALWAYS, name='a:b')
+    monkeypatch.setattr(testee, '_ON_WINDOWS', False)
+    testee.StagedFile(tmp_path / 'hello.mp4', OverwritePolicy.ALWAYS, name='a:b')
+    assert entries(tmp_path) == []
+
+
+@pytest.mark.parametrize('policy', list(OverwritePolicy))
+def test_staged_file_accepts_str(policy, tmp_path):
+    """A str destination is accepted under every policy."""
+    target = tmp_path / 'hello.mp4'
+    with testee.StagedFile(str(target), policy) as staged:
+        staged.path.write_bytes(b'new')
+    assert staged.published == target
+    assert target.read_bytes() == b'new'
 
 
 def test_staged_file_stages_a_fresh_path_named_like_the_target_beside_it(tmp_path):
@@ -73,6 +124,7 @@ def test_staged_file_with_name_always_replaces_symlinked_file_with_another_suffi
     real = real_dir / 'audio.data'
     real.write_bytes(b'old')
     real.chmod(0o640)
+    mode = mode_of(real)
     link = tmp_path / 'audio.wav'
     link.symlink_to(real)
     with testee.StagedFile(link, OverwritePolicy.ALWAYS, name=link.name) as staged:
@@ -83,7 +135,7 @@ def test_staged_file_with_name_always_replaces_symlinked_file_with_another_suffi
         assert real.read_bytes() == b'old'
     assert staged.published == real
     assert link.is_symlink() and link.read_bytes() == b'new'
-    assert real.stat().st_mode & 0o7777 == 0o640
+    assert mode_of(real) == mode
     assert entries(real_dir) == ['audio.data']
 
 
@@ -98,6 +150,7 @@ def test_staged_file_with_name_never_keeps_file_that_appeared_at_target(tmp_path
     assert entries(tmp_path) == ['hello.mp4']
 
 
+@create_if_absent_both_ways
 @pytest.mark.parametrize('policy', list(OverwritePolicy))
 def test_staged_file_publishes_to_absent_target_and_cleans_up(policy, tmp_path, package_logs):
     """Every policy publishes to a free target and leaves no stage behind."""
@@ -117,13 +170,56 @@ def test_staged_file_always_replaces_existing_file_keeping_its_mode(mode, tmp_pa
     target = tmp_path / 'hello.mp4'
     target.write_bytes(b'old')
     target.chmod(mode)
+    if os.name != 'nt':
+        assert mode_of(target) == mode
+    mode = mode_of(target)
     with testee.StagedFile(target, OverwritePolicy.ALWAYS) as staged:
         staged.path.write_bytes(b'new')
         assert target.read_bytes() == b'old'
     assert staged.published == target
     assert target.read_bytes() == b'new'
-    assert target.stat().st_mode & 0o7777 == mode
+    assert mode_of(target) == mode
     assert entries(tmp_path) == ['hello.mp4']
+
+
+@pytest.mark.parametrize('mode', [0o604, 0o444], ids=['plain', 'read-only'])
+@pytest.mark.parametrize('policy', list(OverwritePolicy))
+def test_staged_file_publishes_new_file_with_the_mode_of_the_stage(policy, mode, tmp_path):
+    """Without an old file, every policy keeps the mode that the body gave the file, and still removes the stage."""
+    target = tmp_path / 'hello.mp4'
+    with testee.StagedFile(target, policy) as staged:
+        staged.path.write_bytes(b'new')
+        staged.path.chmod(mode)
+        mode = mode_of(staged.path)
+    assert staged.published == target
+    assert mode_of(target) == mode
+    assert entries(tmp_path) == ['hello.mp4']
+
+
+@pytest.mark.skipif(os.name != 'posix', reason='Only POSIX modes make the stage directory private')
+def test_staged_file_stages_in_directory_that_only_the_user_can_open(tmp_path):
+    """Other users cannot read unfinished work, whatever the umask allows."""
+    with testee.StagedFile(tmp_path / 'hello.mp4', OverwritePolicy.ALWAYS) as staged:
+        assert mode_of(staged.path.parent) == 0o700
+        staged.path.write_bytes(b'new')
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Only Windows files inherit access rules from their directory')
+def test_staged_file_publishes_file_with_the_access_rules_of_its_directory(tmp_path):
+    """On Windows a published file has the same access rules as a file that was created at the target."""
+    def icacls(*args: str) -> str:
+        return subprocess.run(['icacls', *args], cwd=tmp_path, capture_output=True, check=True, text=True).stdout
+
+    # tmp_path is private. S-1-1-0 is the group of all users, and its rule passes on to new files and directories.
+    icacls('.', '/grant', '*S-1-1-0:(OI)(CI)R')
+    direct = tmp_path / 'a.mp4'
+    direct.write_bytes(b'direct')
+    target = tmp_path / 'b.mp4'
+    with testee.StagedFile(target, OverwritePolicy.ALWAYS) as staged:
+        staged.path.write_bytes(b'new')
+    rules = icacls(direct.name).replace(direct.name, '')
+    assert '(I)(R)' in rules
+    assert icacls(target.name).replace(target.name, '') == rules
 
 
 def test_staged_file_always_replaces_target_inode_leaving_hardlink_alias_old(tmp_path):
@@ -181,23 +277,32 @@ def test_staged_file_rejects_symlink_loop_before_staging(policy, tmp_path):
     loop = tmp_path / 'a.bin'
     loop.symlink_to('b.bin')
     (tmp_path / 'b.bin').symlink_to('a.bin')
-    # Before Python 3.13, Path.resolve() itself reports the loop, as a RuntimeError.
-    with pytest.raises((OSError, RuntimeError), match='Symlink loop|symbolic links'), testee.StagedFile(loop, policy):
+    # Before Python 3.13, Path.resolve() itself reports the loop, as a RuntimeError. The last text is that of Windows.
+    with pytest.raises((OSError, RuntimeError), match='Symlink loop|symbolic links|cannot be resolved by the system'), testee.StagedFile(loop, policy):
         pytest.fail('the body must not run')
     assert entries(tmp_path) == ['a.bin', 'b.bin']
 
 
-def test_staged_file_never_keeps_file_that_appeared_meanwhile(tmp_path):
-    """NEVER keeps a file that appeared during the body and reports nothing published."""
+@create_if_absent_both_ways
+@pytest.mark.parametrize('competitor', ['file', 'symlink-to-file'])
+def test_staged_file_never_keeps_file_that_appeared_meanwhile(competitor, tmp_path):
+    """NEVER keeps a file, or a symlink to one, that appeared during the body and reports nothing published."""
     target = tmp_path / 'hello.mp4'
+    other = tmp_path / 'other.mp4'
+    other.write_bytes(b'competitor')
     with testee.StagedFile(target, OverwritePolicy.NEVER) as staged:
         staged.path.write_bytes(b'new')
-        target.write_bytes(b'competitor')
+        if competitor == 'file':
+            target.write_bytes(b'competitor')
+        else:
+            target.symlink_to(other.name)
     assert staged.published is None
-    assert target.read_bytes() == b'competitor'
-    assert entries(tmp_path) == ['hello.mp4']
+    assert target.is_symlink() == (competitor == 'symlink-to-file')
+    assert target.read_bytes() == other.read_bytes() == b'competitor'
+    assert entries(tmp_path) == ['hello.mp4', 'other.mp4']
 
 
+@create_if_absent_both_ways
 @pytest.mark.parametrize('competitor', ['directory', 'dangling-symlink'])
 def test_staged_file_never_raises_for_non_file_that_appeared_at_target(competitor, tmp_path):
     """Under NEVER a directory or dangling symlink that appeared at the target is not a kept file: FileExistsError, untouched."""
@@ -216,6 +321,7 @@ def test_staged_file_never_raises_for_non_file_that_appeared_at_target(competito
     assert entries(tmp_path) == ['hello.mp4']
 
 
+@create_if_absent_both_ways
 def test_staged_file_rename_publishes_beside_file_that_appeared_meanwhile(tmp_path, package_logs):
     """RENAME publishes under the next numbered name when the target was taken during the body."""
     target = tmp_path / 'hello.mp4'
@@ -230,6 +336,7 @@ def test_staged_file_rename_publishes_beside_file_that_appeared_meanwhile(tmp_pa
     assert package_logs.record_tuples == [(testee.__name__, logging.INFO, f'Renamed path: {target} -> {staged.published}')]
 
 
+@create_if_absent_both_ways
 def test_staged_file_rename_skips_every_taken_name_untouched(tmp_path):
     """RENAME passes over a file, a directory and a dangling symlink, leaving each as it was."""
     target = tmp_path / 'hello.mp4'
@@ -291,25 +398,26 @@ def test_staged_file_rename_numbers_from_resolved_name_when_it_is_taken_meanwhil
     assert entries(tmp_path) == ['movie.1.1.mp4', 'movie.1.mp4', 'movie.mp4']
 
 
-@pytest.mark.skipif(os.name != 'posix' or os.geteuid() == 0, reason='POSIX permission bits are only enforced for non-root users')
 @pytest.mark.parametrize(('policy', 'expected'), [(OverwritePolicy.NEVER, None), (OverwritePolicy.RENAME, 'hello.1.mp4')])
 def test_staged_file_keeping_policies_accept_read_only_target_and_copy_no_mode(policy, expected, tmp_path):
     """Under NEVER and RENAME a read-only file at the target is kept as is, and its mode is not given to the new file."""
     target = tmp_path / 'hello.mp4'
     target.write_bytes(b'old')
     target.chmod(0o400)
+    old_mode = mode_of(target)
     with testee.StagedFile(target, policy) as staged:
         staged.path.write_bytes(b'new')
         staged.path.chmod(0o604)
+        new_mode = mode_of(staged.path)
     if expected is None:
         assert staged.published is None
     else:
         assert staged.published == tmp_path / expected
         assert staged.published is not None
         assert staged.published.read_bytes() == b'new'
-        assert staged.published.stat().st_mode & 0o7777 == 0o604
+        assert mode_of(staged.published) == new_mode
     assert target.read_bytes() == b'old'
-    assert target.stat().st_mode & 0o7777 == 0o400
+    assert mode_of(target) == old_mode
 
 
 @pytest.mark.parametrize('error', [ValueError('download failed'), KeyboardInterrupt()])
@@ -326,62 +434,43 @@ def test_staged_file_body_failure_publishes_nothing_and_cleans_up(policy, error,
     assert entries(tmp_path) == ['hello.mp4']
 
 
-def make_unremovable(stage_dir: Path) -> Path:
-    """Put a file in a read-only subdirectory of the stage directory so removing it fails; return the subdirectory."""
+def make_unremovable(stage_dir: Path, restrict: Callable[[Path, int], None]) -> None:
+    """Put a file in a read-only subdirectory of the stage directory so that removing it fails."""
     locked = stage_dir / 'locked'
     locked.mkdir()
     (locked / 'tool.tmp').write_bytes(b'x')
-    locked.chmod(0o500)
-    return locked
+    restrict(locked, 0o500)
 
 
-@pytest.mark.skipif(os.name != 'posix' or os.geteuid() == 0, reason='POSIX permission bits are only enforced for non-root users')
-def test_staged_file_body_failure_is_not_hidden_by_cleanup_failure(tmp_path):
+def test_staged_file_body_failure_is_not_hidden_by_cleanup_failure(tmp_path, restrict):
     """If the stage cannot be removed after the body failed, the body's exception still propagates."""
     target = tmp_path / 'hello.mp4'
     target.write_bytes(b'old')
-    locked = None
-    try:
-        with pytest.raises(ValueError, match='download failed'), testee.StagedFile(target, OverwritePolicy.ALWAYS) as staged:
-            staged.path.write_bytes(b'partial')
-            locked = make_unremovable(staged.path.parent)
-            raise ValueError('download failed')
-        assert staged.published is None
-        assert target.read_bytes() == b'old'
-    finally:
-        if locked is not None:
-            locked.chmod(0o700)
+    with pytest.raises(ValueError, match='download failed'), testee.StagedFile(target, OverwritePolicy.ALWAYS) as staged:
+        staged.path.write_bytes(b'partial')
+        make_unremovable(staged.path.parent, restrict)
+        raise ValueError('download failed')
+    assert staged.published is None
+    assert target.read_bytes() == b'old'
 
 
-@pytest.mark.skipif(os.name != 'posix' or os.geteuid() == 0, reason='POSIX permission bits are only enforced for non-root users')
-def test_staged_file_exit_failure_is_not_hidden_by_cleanup_failure(tmp_path):
+def test_staged_file_exit_failure_is_not_hidden_by_cleanup_failure(tmp_path, restrict):
     """If nothing was staged and the stage cannot be removed, FileNotFoundError still propagates."""
     target = tmp_path / 'hello.mp4'
-    locked = None
-    try:
-        with pytest.raises(FileNotFoundError, match='Nothing was staged'), testee.StagedFile(target, OverwritePolicy.ALWAYS) as staged:
-            locked = make_unremovable(staged.path.parent)
-        assert not target.exists()
-    finally:
-        if locked is not None:
-            locked.chmod(0o700)
+    with pytest.raises(FileNotFoundError, match='Nothing was staged'), testee.StagedFile(target, OverwritePolicy.ALWAYS) as staged:
+        make_unremovable(staged.path.parent, restrict)
+    assert not target.exists()
 
 
-@pytest.mark.skipif(os.name != 'posix' or os.geteuid() == 0, reason='POSIX permission bits are only enforced for non-root users')
-def test_staged_file_cleanup_failure_after_publication_is_raised(tmp_path):
+def test_staged_file_cleanup_failure_after_publication_is_raised(tmp_path, restrict):
     """After a clean exit, a failure to remove the stage is raised, although the file is already published."""
     target = tmp_path / 'hello.mp4'
     target.write_bytes(b'old')
-    locked = None
-    try:
-        with pytest.raises(PermissionError), testee.StagedFile(target, OverwritePolicy.ALWAYS) as staged:
-            staged.path.write_bytes(b'new')
-            locked = make_unremovable(staged.path.parent)
-        assert staged.published == target
-        assert target.read_bytes() == b'new'
-    finally:
-        if locked is not None:
-            locked.chmod(0o700)
+    with pytest.raises(PermissionError), testee.StagedFile(target, OverwritePolicy.ALWAYS) as staged:
+        staged.path.write_bytes(b'new')
+        make_unremovable(staged.path.parent, restrict)
+    assert staged.published == target
+    assert target.read_bytes() == b'new'
 
 
 @pytest.mark.parametrize('policy', list(OverwritePolicy))
@@ -421,17 +510,43 @@ def test_staged_file_mode_restoration_failure_publishes_nothing_and_cleans_up(mo
     target = tmp_path / 'hello.mp4'
     target.write_bytes(b'old')
     target.chmod(0o640)
+    mode = mode_of(target)
     with pytest.raises(PermissionError, match='chmod failed'), testee.StagedFile(target, OverwritePolicy.ALWAYS) as staged:
         staged.path.write_bytes(b'new')
         mocker.patch.object(Path, 'chmod', side_effect=PermissionError('chmod failed'))
     assert staged.published is None
     assert target.read_bytes() == b'old'
-    assert target.stat().st_mode & 0o7777 == 0o640
+    assert mode_of(target) == mode
     assert entries(tmp_path) == ['hello.mp4']
 
 
-def test_staged_file_publication_failure_propagates_and_cleans_up(mocker, tmp_path):
-    """A failed publication propagates, leaves the target absent and removes the stage."""
+def test_staged_file_replacement_failure_keeps_old_file_and_cleans_up(mocker, tmp_path):
+    """Under ALWAYS a failed replacement propagates, leaves the target as it was and removes the stage."""
+    target = tmp_path / 'hello.mp4'
+    target.write_bytes(b'old')
+    mocker.patch.object(Path, 'replace', side_effect=PermissionError('target is open'))
+    with pytest.raises(PermissionError, match='target is open'), testee.StagedFile(target, OverwritePolicy.ALWAYS) as staged:
+        staged.path.write_bytes(b'new')
+    assert staged.published is None
+    assert target.read_bytes() == b'old'
+    assert entries(tmp_path) == ['hello.mp4']
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Only Windows refuses to replace an open file')
+def test_staged_file_always_keeps_file_that_is_open_on_windows(tmp_path):
+    """On Windows a target that is still open cannot be replaced: PermissionError, and the file stays as it was."""
+    target = tmp_path / 'hello.mp4'
+    target.write_bytes(b'old')
+    with target.open('rb'), pytest.raises(PermissionError), testee.StagedFile(target, OverwritePolicy.ALWAYS) as staged:
+        staged.path.write_bytes(b'new')
+    assert staged.published is None
+    assert target.read_bytes() == b'old'
+    assert entries(tmp_path) == ['hello.mp4']
+
+
+@uses_hard_links
+def test_staged_file_link_failure_propagates_and_cleans_up(mocker, tmp_path):
+    """A failed hard link propagates, leaves the target absent and removes the stage."""
     target = tmp_path / 'hello.mp4'
     mocker.patch.object(os, 'link', side_effect=OSError(errno.EOPNOTSUPP, 'unsupported link'))
     with pytest.raises(OSError, match='unsupported link'), testee.StagedFile(target, OverwritePolicy.NEVER) as staged:
@@ -440,6 +555,7 @@ def test_staged_file_publication_failure_propagates_and_cleans_up(mocker, tmp_pa
     assert entries(tmp_path) == []
 
 
+@uses_hard_links
 @pytest.mark.parametrize('code', [errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP])
 def test_staged_file_rename_fallback_publishes_absent_target_when_links_are_unsupported(code, mocker, tmp_path, package_logs):
     """With rename_fallback, NEVER publishes by rename when the filesystem refuses hard links, and logs it."""
@@ -455,6 +571,7 @@ def test_staged_file_rename_fallback_publishes_absent_target_when_links_are_unsu
     ]
 
 
+@uses_hard_links
 @pytest.mark.parametrize('competitor', ['file', 'symlink-to-file'])
 def test_staged_file_rename_fallback_keeps_file_that_appeared_meanwhile(competitor, mocker, tmp_path):
     """Without hard links, a file or a symlink to one that appeared during the body is kept, as with links."""
@@ -474,6 +591,7 @@ def test_staged_file_rename_fallback_keeps_file_that_appeared_meanwhile(competit
     assert not [name for name in entries(tmp_path) if name.startswith('.staging-')]
 
 
+@uses_hard_links
 @pytest.mark.parametrize('competitor', ['directory', 'dangling-symlink'])
 def test_staged_file_rename_fallback_raises_for_non_file_that_appeared_at_target(competitor, mocker, tmp_path):
     """Without hard links, a directory or dangling symlink at the target raises FileExistsError and stays untouched."""
@@ -493,6 +611,7 @@ def test_staged_file_rename_fallback_raises_for_non_file_that_appeared_at_target
     assert entries(tmp_path) == ['hello.srt']
 
 
+@uses_hard_links
 def test_staged_file_rename_fallback_does_not_hide_other_link_failures(mocker, tmp_path):
     """A link failure other than unsupported hard links propagates even with rename_fallback, and nothing is published."""
     target = tmp_path / 'hello.srt'
@@ -506,6 +625,7 @@ def test_staged_file_rename_fallback_does_not_hide_other_link_failures(mocker, t
     assert entries(tmp_path) == []
 
 
+@uses_hard_links
 def test_staged_file_rename_fallback_does_not_apply_to_rename_policy(mocker, tmp_path):
     """RENAME has no fallback: unsupported hard links still raise, so no numbered name is replaced by a rename."""
     target = tmp_path / 'hello.srt'
@@ -519,6 +639,7 @@ def test_staged_file_rename_fallback_does_not_apply_to_rename_policy(mocker, tmp
     assert entries(tmp_path) == []
 
 
+@uses_hard_links
 def test_staged_file_rename_fallback_reports_nothing_when_the_rename_fails(mocker, tmp_path, package_logs):
     """A failed fallback rename propagates, publishes nothing, cleans up and logs no publication."""
     target = tmp_path / 'hello.srt'
@@ -534,6 +655,7 @@ def test_staged_file_rename_fallback_reports_nothing_when_the_rename_fails(mocke
     assert package_logs.records == []
 
 
+@uses_hard_links
 def test_staged_file_rename_fallback_with_real_hard_links_still_links(mocker, tmp_path, package_logs):
     """Where hard links work, rename_fallback changes nothing: NEVER publishes an absent target by a real link."""
     target = tmp_path / 'hello.srt'
@@ -549,32 +671,39 @@ def test_staged_file_rename_fallback_with_real_hard_links_still_links(mocker, tm
     assert entries(tmp_path) == ['hello.srt']
 
 
-def test_staged_file_rejects_directory_target_before_staging(tmp_path):
-    """A destination that is a directory raises on entry, before any stage exists."""
+@pytest.mark.parametrize('via_symlink', [False, True], ids=['direct', 'symlink'])
+@pytest.mark.parametrize('policy', list(OverwritePolicy))
+def test_staged_file_rejects_directory_target_before_staging(policy, via_symlink, tmp_path):
+    """A destination that is a directory, or a symlink to one, raises on entry under every policy, before any stage exists."""
     target = tmp_path / 'hello.mp4'
     target.mkdir()
-    with pytest.raises(NotAFileError), testee.StagedFile(target, OverwritePolicy.ALWAYS):
+    path = target
+    if via_symlink:
+        path = tmp_path / 'link.mp4'
+        path.symlink_to(target)
+    before = entries(tmp_path)
+    with pytest.raises(NotAFileError), testee.StagedFile(path, policy):
         pytest.fail('the body must not run')
-    assert entries(tmp_path) == ['hello.mp4']
+    assert entries(tmp_path) == before
 
 
-@pytest.mark.skipif(os.name != 'posix' or os.geteuid() == 0, reason='POSIX permission bits are only enforced for non-root users')
+@pytest.mark.skipif(hasattr(os, 'geteuid') and os.geteuid() == 0, reason='Root may write to a read-only file')
 def test_staged_file_always_rejects_read_only_target_before_staging(tmp_path):
     """ALWAYS raises PermissionError on entry for a read-only existing file, which is left as it was."""
     target = tmp_path / 'hello.mp4'
     target.write_bytes(b'old')
     target.chmod(0o400)
+    mode = mode_of(target)
     with pytest.raises(PermissionError), testee.StagedFile(target, OverwritePolicy.ALWAYS):
         pytest.fail('the body must not run')
     assert target.read_bytes() == b'old'
-    assert target.stat().st_mode & 0o7777 == 0o400
+    assert mode_of(target) == mode
     assert entries(tmp_path) == ['hello.mp4']
 
 
-@pytest.mark.skipif(os.name != 'posix' or os.geteuid() == 0, reason='POSIX permission bits are only enforced for non-root users')
 @pytest.mark.parametrize('via_symlink', [False, True], ids=['direct', 'symlink'])
 @pytest.mark.parametrize('policy', list(OverwritePolicy))
-def test_staged_file_rejects_target_directory_that_cannot_hold_a_stage(policy, via_symlink, tmp_path):
+def test_staged_file_rejects_target_directory_that_cannot_hold_a_stage(policy, via_symlink, tmp_path, restrict):
     """A writable target in a directory that cannot take new entries is rejected on entry with PermissionError naming that directory."""
     directory = tmp_path / 'out'
     directory.mkdir()
@@ -584,12 +713,9 @@ def test_staged_file_rejects_target_directory_that_cannot_hold_a_stage(policy, v
     if via_symlink:
         path = tmp_path / 'link.mp4'
         path.symlink_to(real)
-    directory.chmod(0o500)
-    try:
-        with pytest.raises(PermissionError) as excinfo, testee.StagedFile(path, policy):
-            pytest.fail('the body must not run')
-    finally:
-        directory.chmod(0o700)
+    restrict(directory, 0o500)
+    with pytest.raises(PermissionError) as excinfo, testee.StagedFile(path, policy):
+        pytest.fail('the body must not run')
     # The directory check names the directory; failing later, when creating the stage, would name the stage instead.
     assert excinfo.value.args == (directory,)
     assert real.read_bytes() == b'old'
@@ -615,24 +741,3 @@ def test_staged_file_can_be_entered_only_once(tmp_path):
         pytest.fail('the body must not run')
     assert target.read_bytes() == b'new'
     assert entries(tmp_path) == ['hello.mp4']
-
-
-@pytest.mark.filterwarnings('error')
-@pytest.mark.parametrize('existing', [False, True])
-@pytest.mark.parametrize('policy', list(OverwritePolicy))
-def test_staged_file_emits_no_warning(policy, existing, tmp_path):
-    """StagedFile does not go through the deprecated publication functions, so it emits no warning."""
-    target = tmp_path / 'hello.mp4'
-    if existing:
-        target.write_bytes(b'old')
-    with testee.StagedFile(target, policy) as staged:
-        staged.path.write_bytes(b'new')
-    published = {OverwritePolicy.ALWAYS: target, OverwritePolicy.NEVER: None, OverwritePolicy.RENAME: tmp_path / 'hello.1.mp4'}
-    assert staged.published == (published[policy] if existing else target)
-
-
-def test_staged_file_is_exported_from_package():
-    """StagedFile is part of the package's public API."""
-    import pathlib_extensions
-    assert pathlib_extensions.StagedFile is testee.StagedFile
-    assert testee.__all__ == ['StagedFile']

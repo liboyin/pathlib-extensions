@@ -1,18 +1,25 @@
+import itertools
 import logging
-import os
+import ntpath
+import sys
 from pathlib import Path
 
 import pytest
 
 import pathlib_extensions.naming as testee
 
-RESERVED = ['?', ':', '<', '>', '|', '/', '\\', '"', '*', '\0']
+RESERVED = ['?', ':', '<', '>', '|', '/', '\\', '"', '*', '\0', '\n', '\x1f']
 
 
 @pytest.mark.parametrize('reserved', RESERVED)
 def test_replace_os_reserved_chars_replaces_each_reserved_character(reserved):
-    """Every reserved character, NUL included, is replaced by an underscore by default."""
+    """Every reserved character, control characters included, is replaced by an underscore by default."""
     assert testee.replace_os_reserved_chars(f'file{reserved}name') == 'file_name'
+
+
+def test_replace_os_reserved_chars_replaces_only_characters():
+    """Text that Windows reserves as a whole stays, because this function does not know the whole name."""
+    assert testee.replace_os_reserved_chars('CON. \x7f') == 'CON. \x7f'
 
 
 @pytest.mark.parametrize('replacement', [*RESERVED, 'a/b'])
@@ -64,13 +71,6 @@ def test_get_extension_suffix_inspects_final_component_of_path():
     """A str or Path with directories yields the final component's suffix run."""
     assert testee.get_extension_suffix('a.b/c.tar.gz') == '.tar.gz'
     assert testee.get_extension_suffix(Path('a.b') / 'c.tar.gz') == '.tar.gz'
-
-
-def test_get_extension_suffix_is_exported_from_package():
-    """The function is part of the package's public API."""
-    import pathlib_extensions
-    assert pathlib_extensions.get_extension_suffix is testee.get_extension_suffix
-    assert 'get_extension_suffix' in testee.__all__
 
 
 def test_truncate_filename_returns_short_name_unchanged():
@@ -182,6 +182,17 @@ def test_truncate_filename_keeps_no_suffix_for_trailing_dot_name():
     assert result == Path("d") / ("a" * 10)
 
 
+def test_truncate_filename_never_ends_shortened_name_in_dot_or_space():
+    """A dot or space that truncation exposes at the end is dropped too, but a kept suffix protects it."""
+    assert testee.truncate_filename('d/abc. . def', max_length=6) == Path('d/abc')
+    assert testee.truncate_filename('d/abc . def.txt', max_length=9) == Path('d/abc ..txt')
+
+
+def test_truncate_filename_keeps_ending_of_name_that_fits():
+    """A name within the limit is never changed, not even one that ends in a dot."""
+    assert testee.truncate_filename('d/etc.', max_length=4) == Path('d/etc.')
+
+
 def test_truncate_filename_keeps_uppercase_extension():
     """ASCII extensions are matched case-insensitively and kept as written."""
     result = testee.truncate_filename(Path("d") / ("a" * 300 + ".TXT"))
@@ -243,13 +254,6 @@ def test_get_numbered_path_rejects_non_positive_number(number):
         testee.get_numbered_path(Path('d/hello.mp4'), number)
 
 
-def test_get_numbered_path_is_exported_from_package():
-    """The function is part of the package's public API."""
-    import pathlib_extensions
-    assert pathlib_extensions.get_numbered_path is testee.get_numbered_path
-    assert 'get_numbered_path' in testee.__all__
-
-
 def test_get_first_available_path_returns_free_path_itself(tmp_path):
     """A path with nothing at it is returned unnumbered, and nothing is created."""
     assert testee.get_first_available_path(tmp_path / 'hello.mp4') == tmp_path / 'hello.mp4'
@@ -284,17 +288,13 @@ def test_get_first_available_path_fits_numbered_names_in_max_length(tmp_path):
     assert testee.get_first_available_path(tmp_path / 'abcdef.mp4', max_length=10) == tmp_path / 'abcd.1.mp4'
 
 
-@pytest.mark.skipif(os.name != 'posix' or os.geteuid() == 0, reason='POSIX permission bits are only enforced for non-root users')
-def test_get_first_available_path_raises_when_names_cannot_be_checked(tmp_path):
+def test_get_first_available_path_raises_when_names_cannot_be_checked(tmp_path, restrict):
     """An unsearchable directory raises PermissionError instead of reporting a name as free."""
     directory = tmp_path / 'locked'
     directory.mkdir()
-    directory.chmod(0o600)
-    try:
-        with pytest.raises(PermissionError):
-            testee.get_first_available_path(directory / 'hello.mp4')
-    finally:
-        directory.chmod(0o700)
+    restrict(directory, 0o600)
+    with pytest.raises(PermissionError):
+        testee.get_first_available_path(directory / 'hello.mp4')
 
 
 def test_get_first_available_path_defaults_to_ten_attempts(tmp_path):
@@ -328,13 +328,6 @@ def test_get_first_available_path_rejects_max_attempts_below_one(max_attempts, t
         testee.get_first_available_path(tmp_path / 'hello.mp4', max_attempts=max_attempts)
 
 
-def test_get_first_available_path_is_exported_from_package():
-    """The function is part of the package's public API."""
-    import pathlib_extensions
-    assert pathlib_extensions.get_first_available_path is testee.get_first_available_path
-    assert 'get_first_available_path' in testee.__all__
-
-
 def test_build_filename_replaces_reserved_characters_without_truncating(package_logs):
     """A short name keeps all text with reserved characters replaced, and logs nothing."""
     assert testee.build_filename('a/b: c?\0', '.mp4', tag=' [id1]') == 'a_b_ c__ [id1].mp4'
@@ -344,6 +337,56 @@ def test_build_filename_replaces_reserved_characters_without_truncating(package_
 def test_build_filename_uses_custom_replacement_for_reserved_characters():
     """A non-default replacement is used for every reserved character."""
     assert testee.build_filename('a/b:c?', '.txt', replacement='-') == 'a-b-c-.txt'
+
+
+@pytest.mark.parametrize(('text', 'suffix', 'replacement', 'expected'), [
+    ('etc.', '', '_', 'etc'),
+    ('wait. .', '', '-', 'wait'),
+    ('what?.', '', '_', 'what_'),
+    ('what?', '', ' ', 'what'),
+    ('etc.', '.txt', '_', 'etc..txt'),
+    ('.etc', '', '_', '.etc'),
+], ids=['dot', 'several', 'after-replacement', 'space-replacement', 'suffix', 'leading'])
+def test_build_filename_drops_trailing_dots_and_spaces_of_the_name(text, suffix, replacement, expected):
+    """Dots and spaces that would end the name are dropped, also those that a replacement adds, but not before a suffix."""
+    assert testee.build_filename(text, suffix, replacement=replacement) == expected
+
+
+@pytest.mark.parametrize(('text', 'suffix', 'tag', 'replacement', 'expected'), [
+    ('CON', '', '', '_', 'CON_'),
+    ('nul', '.txt', '', '-', 'nul-.txt'),
+    ('Aux.tar', '.gz', '', '_', 'Aux_.tar.gz'),
+    ('com1 ', '.txt', '', '_', 'com1 _.txt'),
+    ('LPT\xb9', '', '', '_', 'LPT\xb9_'),
+    ('conin$', '', '', '_', 'conin$_'),
+    ('nul', '.txt', '', '', 'nul_.txt'),
+    ('nul', '.txt', '', '.', 'nul_.txt'),
+    ('c', '.txt', 'on', '_', 'c_on.txt'),
+])
+def test_build_filename_separates_device_names(text, suffix, tag, replacement, expected):
+    """A name that Windows reserves for a device gets the replacement before its first dot, or else an underscore."""
+    assert testee.build_filename(text, suffix, tag=tag, replacement=replacement) == expected
+
+
+@pytest.mark.parametrize('text', ['CONSOLE', 'com', 'com0', 'com10', 'a nul', '.nul', 'nul_'])
+def test_build_filename_keeps_names_that_only_resemble_devices(text):
+    """Only the exact device names are reserved."""
+    assert testee.build_filename(text, '.txt') == f'{text}.txt'
+
+
+def test_build_filename_separates_device_name_before_truncating():
+    """The inserted character counts towards the limit, and only text is cut for it."""
+    assert testee.build_filename('nul.' + 'x' * 20, '.mp4', max_length=14) == 'nul_.xxxxx.mp4'
+
+
+@pytest.mark.parametrize('base', ['x', *sorted(testee._DEVICE_NAMES)])
+def test_build_filename_never_returns_a_name_that_windows_reserves(base):
+    """The standard library's own check agrees that no built name is reserved on Windows."""
+    if sys.version_info < (3, 13):  # not a skip mark, so that mypy accepts the function on older versions
+        pytest.skip('ntpath.isreserved needs Python 3.13')
+    for ending, suffix, replacement in itertools.product(['', '.', ' ', ' .', '.x', ' .x', '\n'], ['', '.txt'], ['_', '', ' ', '.']):
+        name = testee.build_filename(base + ending, suffix, replacement=replacement)
+        assert not ntpath.isreserved(name), (ending, suffix, replacement, name)
 
 
 def test_build_filename_keeps_name_at_exact_limit():
@@ -358,6 +401,11 @@ def test_build_filename_truncates_only_text_and_keeps_tag_and_suffix(package_log
     assert name == title[:220 - 18] + ' [n9xhJrPXop4].mp4'
     assert len(name.encode('utf-8')) == 220
     assert package_logs.record_tuples == [(testee.__name__, logging.INFO, f'Truncated filename: {title} [n9xhJrPXop4].mp4 -> {name}')]
+
+
+def test_build_filename_never_ends_truncated_name_in_dot_or_space():
+    """A dot or space that truncation exposes at the end of the name is dropped too."""
+    assert testee.build_filename('abc. . def', max_length=6) == 'abc'
 
 
 def test_build_filename_infers_no_suffix_from_dots_in_text():
@@ -392,8 +440,10 @@ def test_build_filename_never_splits_multibyte_characters():
     ('x' * 300, '.' + 'a' * 300, '', 255),
     ('.', '', '', 255),
     ('..xxx', '', '', 2),
+    ('. .', '', '', 255),
+    ('console', '', '', 3),
 ])
 def test_build_filename_rejects_names_without_text_or_naming_a_directory(text, suffix, tag, max_length):
-    """No room for text, empty text, or a '.'/'..' result raises ValueError."""
+    """No room for text, text without a usable character, or a truncated device name raises ValueError."""
     with pytest.raises(ValueError, match="Not possible to build a filename"):
         testee.build_filename(text, suffix, tag=tag, max_length=max_length)

@@ -5,7 +5,7 @@ from typing import Any
 
 import pathlib_extensions as testee
 
-MODULES = ['naming', 'overwrite', 'prepare', 'publication', 'staging']
+MODULES = ['naming', 'overwrite', 'prepare', 'staging']
 
 
 def import_module(name: str) -> Any:

@@ -3,7 +3,7 @@ import logging
 import os
 import shutil
 import stat
-import tempfile
+import uuid
 from pathlib import Path
 from types import TracebackType
 from typing import Self
@@ -20,6 +20,8 @@ __all__ = ['StagedFile']
 
 logger = logging.getLogger(__name__)
 
+_ON_WINDOWS = os.name == 'nt'
+
 _LINK_UNSUPPORTED = frozenset({errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP})
 """`os.link` errors that mean the filesystem offers no hard links, such as a macOS SMB mount."""
 
@@ -29,7 +31,7 @@ class StagedFile:
     Context manager that stages a file beside its destination and publishes it on success.
 
     On entry the destination is resolved through symlinks and prepared for output, and
-    a private hidden directory is created beside the resolved target. The body writes the
+    a hidden directory is created beside the resolved target. The body writes the
     file at `path`, which is inside that directory and does not exist yet, so external tools
     can write to it by path and keep their own temporary files there. The file is named like
     the target unless `name` chooses another name, for tools that pick a format from the file
@@ -39,10 +41,14 @@ class StagedFile:
     body raises, nothing is published and the target is left untouched. The stage directory
     is removed on every exit. A process that is killed outright can leave it behind.
 
-    NEVER publishes with a hard link, which never replaces a file. A filesystem without hard
-    links, such as a macOS SMB mount, refuses that. With `rename_fallback`, NEVER then checks that
-    no file is at the target and renames the stage there. A file that appears between the check
+    NEVER and RENAME publish in one step that never replaces a file. On Windows, that step is a rename.
+    Elsewhere it is a hard link, because a rename there replaces an existing file. A filesystem
+    without hard links, such as a macOS SMB mount, refuses it. With `rename_fallback`, NEVER then checks
+    that no file is at the target and renames the stage there. A file that appears between the check
     and the rename is replaced, so only callers that accept that race opt in.
+
+    On Windows, ALWAYS raises PermissionError while another program has the target open. The work is then
+    lost, because the stage is removed.
 
     RENAME tries the target's own name first, and then numbered names from 1 upwards without an upper
     bound, so that finished work is never dropped because many names are taken. Each numbered name is
@@ -74,33 +80,35 @@ class StagedFile:
     path: Path
 
     def __init__(
-        self, path: Path, policy: OverwritePolicy, *, name: str | None = None, rename_fallback: bool = False,
+        self, path: str | Path, policy: OverwritePolicy, *, name: str | None = None, rename_fallback: bool = False,
     ) -> None:
         """
         Remember the destination, policy and stage file name; nothing is touched until entry.
 
         Args:
-            path (Path): Destination, normally returned by `OverwritePolicy.resolve`.
+            path (str | Path): Destination, normally returned by `OverwritePolicy.resolve`.
             policy (OverwritePolicy): How the file is published.
             name (str | None, optional): Name of the file at `path` inside the stage directory.
                 It affects only staging: the file is still published to the target. Defaults
                 to None, which names it like the target.
             rename_fallback (bool, optional): Under NEVER, when the filesystem refuses hard
                 links, publish by a check followed by a rename instead of raising. A file that
-                appears between the two is replaced. Other policies ignore it. Defaults to
-                False, which raises when hard links are unsupported.
+                appears between the two is replaced. Other policies ignore it, and Windows does
+                too, because it needs no hard links. Defaults to False, which raises when hard links
+                are unsupported.
 
         Raises:
             ValueError: If `name` is not a single plain path component: empty, `.` or `..`,
-                or containing a path separator or NUL.
+                or containing a path separator or NUL, or on Windows a colon, which names a drive or
+                an alternate data stream.
         """
         if name is not None:
-            separators = [sep for sep in (os.sep, os.altsep) if sep]
+            separators = [sep for sep in (os.sep, os.altsep, ':' if _ON_WINDOWS else None) if sep]
             if name in ('', '.', '..') or '\0' in name or any(sep in name for sep in separators):
                 raise ValueError(f'A stage file name must be a single path component: {name!r}')
         self.policy = policy
         self.published: Path | None = None
-        self._destination = path
+        self._destination = Path(path)
         self._name = name
         self._rename_fallback = rename_fallback
         self._mode: int | None = None
@@ -124,7 +132,7 @@ class StagedFile:
             raise RuntimeError('A StagedFile can be entered only once')
         self._entered = True
         self.target, self._mode = _resolve_publication_target(self._destination, self.policy)
-        self._stage_dir = Path(tempfile.mkdtemp(prefix='.staging-', dir=self.target.parent))
+        self._stage_dir = _make_stage_dir(self.target.parent)
         self.path = self._stage_dir / (self.target.name if self._name is None else self._name)
         return self
 
@@ -160,7 +168,20 @@ class StagedFile:
         shutil.rmtree(self._stage_dir, ignore_errors=exc_type is not None)
 
 
-def _resolve_publication_target(path: Path, policy: OverwritePolicy = OverwritePolicy.ALWAYS) -> tuple[Path, int | None]:
+def _make_stage_dir(parent: Path) -> Path:
+    """
+    Create an empty stage directory with a unique name in `parent`, and return its path.
+
+    Only the user can open it, except on Windows, where it inherits the access rules of `parent`. A
+    published file keeps the rules that it inherited from the stage directory. `tempfile.mkdtemp` would
+    therefore lock other users out of the published file, because on Windows it makes a private directory.
+    """
+    stage_dir = parent / f'.staging-{uuid.uuid4().hex}'
+    stage_dir.mkdir(mode=0o777 if _ON_WINDOWS else 0o700)
+    return stage_dir
+
+
+def _resolve_publication_target(path: Path, policy: OverwritePolicy) -> tuple[Path, int | None]:
     """
     Resolve a prepared destination through symlinks and capture its permission bits.
 
@@ -172,8 +193,7 @@ def _resolve_publication_target(path: Path, policy: OverwritePolicy = OverwriteP
 
     Args:
         path (Path): Literal destination, normally returned by `OverwritePolicy.resolve`.
-        policy (OverwritePolicy, optional): The policy the stage will be published under.
-            Defaults to ALWAYS.
+        policy (OverwritePolicy): The policy the stage will be published under.
 
     Returns:
         tuple[Path, int | None]: The resolved target, prepared for output with parents
@@ -211,14 +231,14 @@ def _publish_staged_file(
 
     The stage must be a completed regular file on the same filesystem as the target,
     normally a sibling created by the caller. Captured mode bits are applied to the stage
-    first. NEVER publishes by hard-link create-if-absent: if a file (or a symlink to one)
+    first. NEVER publishes with `_create_if_absent`: if a file (or a symlink to one)
     appeared at the target meanwhile, it is kept, the stage is not published and None is
-    returned; any other collision raises. RENAME also links create-if-absent, but on any
+    returned; any other collision raises. RENAME uses the same function, but on any
     collision moves on to the next numbered name beside the target (see
     `get_numbered_path`), so nothing existing is touched and a name taken during the
     caller's work is still avoided. ALWAYS atomically replaces the target inode, so
     hardlinked aliases keep the old contents and ownership, ACLs and extended attributes
-    may change. When hard links are unsupported, NEVER raises unless `rename_fallback` is
+    may change. When hard links are needed but unsupported, NEVER raises unless `rename_fallback` is
     set; then it checks and renames, as `_rename_if_absent` describes. There is no fallback
     for RENAME, and no copying fallback, because copying could overwrite a competing file.
     Replacement consumes the stage pathname; callers
@@ -251,7 +271,7 @@ def _publish_staged_file(
         return target
     if policy is OverwritePolicy.NEVER:
         try:
-            os.link(stage, target)
+            _create_if_absent(stage, target)
         except FileExistsError:
             if not target.is_file():
                 raise
@@ -261,12 +281,30 @@ def _publish_staged_file(
                 raise
             return _rename_if_absent(stage, target)
         return target
-    return _link_to_free_name(stage, target)
+    return _publish_at_free_name(stage, target)
 
 
-def _link_to_free_name(stage: Path, target: Path) -> Path:
+def _create_if_absent(stage: Path, target: Path) -> None:
     """
-    Hard-link `stage` at `target`, or at its first free numbered name, and return that path.
+    Give the stage file the name `target` in one step that never replaces an entry.
+
+    On Windows, a rename never replaces an entry. It also works on filesystems without hard links, such as
+    FAT, and with a read-only stage file, whose second link Windows would refuse to delete. A POSIX rename
+    replaces a file, so a hard link is used there, and the stage pathname stays.
+
+    Raises:
+        FileExistsError: If any entry is at the target, such as a directory or a dangling symlink.
+        OSError: If the filesystem refuses the operation, such as an unsupported hard link.
+    """
+    if _ON_WINDOWS:
+        stage.rename(target)
+    else:
+        os.link(stage, target)
+
+
+def _publish_at_free_name(stage: Path, target: Path) -> Path:
+    """
+    Publish `stage` at `target`, or at its first free numbered name, and return that path.
 
     Any existing entry, whether a file, directory or dangling symlink, counts as taken and
     is left untouched.
@@ -275,7 +313,7 @@ def _link_to_free_name(stage: Path, target: Path) -> Path:
     number = 0
     while True:
         try:
-            os.link(stage, candidate)
+            _create_if_absent(stage, candidate)
         except FileExistsError:
             number += 1
             candidate = get_numbered_path(target, number)

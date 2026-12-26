@@ -1,5 +1,9 @@
 {
-    "image": "python:3.15.0-slim-trixie",
+    "build": {
+        "dockerfile": "Dockerfile",
+        // The shared install scripts, pinned to a release tag.
+        "options": ["--build-context=build_common=https://github.com/liboyin/docker-build-common.git#v1.3.0"]
+    },
     "features": {
         "ghcr.io/devcontainers/features/common-utils:2":{
             "configureZshAsDefaultShell": "true",
@@ -11,7 +15,7 @@
         // share Git + SSH config between host and container
         "source=${localEnv:HOME}/.gitconfig,target=/home/vscode/.gitconfig,type=bind,readonly",
         "source=${localEnv:HOME}/.ssh,target=/home/vscode/.ssh,type=bind,consistency=cached",
-        // keep the logins, settings and sessions of the agent CLIs across rebuilds
+        // keep the logins, settings and sessions of the agent CLIs and gh across rebuilds
         "source=pathlib-extensions_dev_persist,target=/home/vscode/persist,type=volume",
         "source=pathlib-extensions_dev_gemini,target=/home/vscode/.gemini,type=volume"
     ],
@@ -19,7 +23,9 @@
     // Antigravity CLI has no such setting, so it has the volume at ~/.gemini.
     "containerEnv": {
         "CLAUDE_CONFIG_DIR": "/home/vscode/persist/claude",
-        "CODEX_HOME": "/home/vscode/persist/codex"
+        "CODEX_HOME": "/home/vscode/persist/codex",
+        "GH_CONFIG_DIR": "/home/vscode/persist/gh",
+        "UV_PROJECT_ENVIRONMENT": "/home/vscode/.venv"
     },
     // The creation hook makes ~/.venv and installs the agent CLIs in ~/.local/bin.
     // This is remoteEnv, because containerEnv cannot extend an existing PATH.

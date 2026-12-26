@@ -1,7 +1,5 @@
-import importlib
 import logging
 import os
-import sys
 
 import pytest
 
@@ -9,198 +7,26 @@ import pathlib_extensions.overwrite as testee
 from pathlib_extensions.prepare import NotAFileError
 
 
-def deprecated(replacement: str = 'OverwritePolicy.resolve'):
-    """Expect a DeprecationWarning that names the replacement of a deprecated entry point."""
-    return pytest.warns(DeprecationWarning, match=replacement)
-
-
-def assert_single_deprecation(record: pytest.WarningsRecorder, replacement: str) -> None:
-    """Check that exactly one warning was emitted, a DeprecationWarning naming `replacement` and attributed to the caller."""
-    assert len(record) == 1
-    assert record[0].category is DeprecationWarning
-    assert replacement in str(record[0].message)
-    assert record[0].filename == __file__
-
-
-def test_overwrite_mode_values_are_the_choices_in_declaration_order():
-    """The deprecated values() still lists every mode's string value in declaration order."""
-    with deprecated('OverwritePolicy'):
-        assert testee.OverwriteMode.values() == ('always', 'never', 'prompt', 'rename')
-
-
-def test_overwrite_mode_values_warns_once_naming_overwrite_policy():
-    """OverwriteMode.values() emits one DeprecationWarning that points to OverwritePolicy."""
-    with pytest.warns(DeprecationWarning) as record:
-        testee.OverwriteMode.values()
-    assert_single_deprecation(record, 'OverwritePolicy')
-
-
-@pytest.mark.filterwarnings('error')
-def test_overwrite_mode_members_and_fresh_package_import_do_not_warn(monkeypatch):
-    """A fresh import of the package, whose star imports read every export, and OverwriteMode's members emit no warning."""
-    for name in [name for name in sys.modules if name.partition('.')[0] == 'pathlib_extensions']:
-        monkeypatch.delitem(sys.modules, name)
-    fresh = importlib.import_module('pathlib_extensions')
-    assert fresh.OverwriteMode is not testee.OverwriteMode
-    assert fresh.OverwriteMode('never') is fresh.OverwriteMode.NEVER
-    assert [mode.value for mode in fresh.OverwriteMode] == ['always', 'never', 'prompt', 'rename']
-
-
-@pytest.mark.parametrize(('user_input', 'expected'), [('y', True), ('Y', True), (' y ', True), ('n', False), ('N', False), ('', False), ('yes', False)])
-def test_user_confirms_overwrite_accepts_only_y(user_input, expected, mocker, tmp_path):
-    """One prompt names the path, and only a `y` in either case confirms."""
-    path = tmp_path / 'out.bin'
-    mock_input = mocker.patch('builtins.input', return_value=user_input)
-    with deprecated():
-        assert testee.user_confirms_overwrite(path) is expected
-    mock_input.assert_called_once()
-    assert str(path) in mock_input.call_args.args[0]
-
-
-def test_user_confirms_overwrite_warns_once_naming_overwrite_policy(mocker, tmp_path):
-    """user_confirms_overwrite emits one DeprecationWarning that points to OverwritePolicy.resolve."""
-    mocker.patch('builtins.input', return_value='y')
-    with pytest.warns(DeprecationWarning) as record:
-        testee.user_confirms_overwrite(tmp_path / 'out.bin')
-    assert_single_deprecation(record, 'OverwritePolicy.resolve')
-
-
-@pytest.mark.parametrize('mode', list(testee.OverwriteMode))
-def test_overwrite_existing_path_missing_path_raises_file_not_found(mode, mocker, tmp_path):
-    """Every mode rejects a path at which nothing exists, without a prompt."""
-    mock_input = mocker.patch('builtins.input', return_value='y')
-    with pytest.raises(FileNotFoundError), deprecated():
-        testee.overwrite_existing_path(tmp_path / 'missing.bin', mode)
-    mock_input.assert_not_called()
-
-
-@pytest.mark.parametrize(('mode', 'user_input', 'expected'), [
-    (testee.OverwriteMode.ALWAYS, None, True),
-    (testee.OverwriteMode.NEVER, None, False),
-    (testee.OverwriteMode.PROMPT, 'y', True),
-    (testee.OverwriteMode.PROMPT, 'n', False),
-    (testee.OverwriteMode.RENAME, None, False),
-])
-def test_overwrite_existing_path_decides_by_mode_and_leaves_the_file_alone(mode, user_input, expected, mocker, tmp_path):
-    """Only ALWAYS and a confirmed PROMPT approve overwriting, only PROMPT asks, and the file is not touched."""
-    path = tmp_path / 'out.bin'
-    path.write_bytes(b'old')
-    mock_input = mocker.patch('builtins.input', return_value=user_input)
-    with deprecated():
-        assert testee.overwrite_existing_path(path, mode) is expected
-    assert mock_input.call_count == (0 if user_input is None else 1)
-    assert path.read_bytes() == b'old'
-
-
-@pytest.mark.parametrize(('mode', 'user_input', 'expected'), [
-    (testee.OverwriteMode.ALWAYS, None, 'Overwriting path: {}'),
-    (testee.OverwriteMode.NEVER, None, 'Not overwriting path: {}'),
-    (testee.OverwriteMode.PROMPT, 'y', 'Overwriting path: {}'),
-    (testee.OverwriteMode.PROMPT, 'n', 'Not overwriting path: {}'),
-    (testee.OverwriteMode.RENAME, None, None),
-])
-def test_overwrite_existing_path_logs_decision_at_info(mode, user_input, expected, mocker, tmp_path, package_logs):
-    """The deprecated helper logs its overwrite decision at INFO, and RENAME logs nothing."""
-    path = tmp_path / 'out.bin'
-    path.write_bytes(b'old')
-    mocker.patch('builtins.input', return_value=user_input)
-    with deprecated():
-        testee.overwrite_existing_path(path, mode)
-    assert package_logs.record_tuples == ([] if expected is None else [(testee.__name__, logging.INFO, expected.format(path))])
-
-
-@pytest.mark.parametrize('user_input', ['y', 'n'])
-def test_overwrite_existing_path_prompt_warns_once_naming_overwrite_policy(user_input, mocker, tmp_path):
-    """A prompting overwrite_existing_path call emits one DeprecationWarning, not a second one for its prompt."""
-    path = tmp_path / 'out.bin'
-    path.write_bytes(b'old')
-    mock_input = mocker.patch('builtins.input', return_value=user_input)
-    with pytest.warns(DeprecationWarning) as record:
-        assert testee.overwrite_existing_path(path, testee.OverwriteMode.PROMPT) == (user_input == 'y')
-    mock_input.assert_called_once()
-    assert_single_deprecation(record, 'OverwritePolicy.resolve')
-
-
-@pytest.mark.parametrize('mode', list(testee.OverwriteMode))
-def test_resolve_overwrite_mode_absent_file_keeps_mode_without_prompt(mode, mocker, tmp_path):
-    """A missing destination keeps the requested mode and never prompts."""
-    prompt = mocker.patch.object(testee, '_user_confirms_overwrite')
-    with deprecated():
-        assert testee.resolve_overwrite_mode(tmp_path / 'missing.bin', mode) is mode
-    prompt.assert_not_called()
-
-
-@pytest.mark.parametrize('mode', list(testee.OverwriteMode))
-def test_resolve_overwrite_mode_directory_is_left_to_the_writer(mode, mocker, tmp_path):
-    """A directory is not an existing file: the mode is returned unchanged without a prompt."""
-    prompt = mocker.patch.object(testee, '_user_confirms_overwrite')
-    with deprecated():
-        assert testee.resolve_overwrite_mode(tmp_path, mode) is mode
-    prompt.assert_not_called()
-
-
-@pytest.mark.parametrize('mode', [testee.OverwriteMode.NEVER, testee.OverwriteMode.RENAME])
-def test_resolve_overwrite_mode_keeps_existing_file_under_preserving_modes(mode, tmp_path):
-    """NEVER and RENAME decline to write over an existing file."""
-    path = tmp_path / 'out.bin'
-    path.write_bytes(b'old')
-    with deprecated():
-        assert testee.resolve_overwrite_mode(path, mode) is None
-
-
-def test_resolve_overwrite_mode_always_overwrites_existing_file(tmp_path):
-    """ALWAYS approves writing over an existing file."""
-    path = tmp_path / 'out.bin'
-    path.write_bytes(b'old')
-    with deprecated():
-        assert testee.resolve_overwrite_mode(path, testee.OverwriteMode.ALWAYS) is testee.OverwriteMode.ALWAYS
-
-
-@pytest.mark.parametrize(('consent', 'expected'), [(True, testee.OverwriteMode.ALWAYS), (False, None)])
-def test_resolve_overwrite_mode_prompt_asks_once_and_carries_the_answer(consent, expected, mocker, tmp_path):
-    """PROMPT asks about an existing file once; approval becomes ALWAYS, refusal keeps it."""
-    path = tmp_path / 'out.bin'
-    path.write_bytes(b'old')
-    prompt = mocker.patch.object(testee, '_user_confirms_overwrite', return_value=consent)
-    with deprecated():
-        assert testee.resolve_overwrite_mode(path, testee.OverwriteMode.PROMPT) is expected
-    prompt.assert_called_once_with(path)
-
-
-def test_resolve_overwrite_mode_checks_file_behind_symlink(tmp_path):
-    """A symlink to an existing file counts as an existing file."""
-    real = tmp_path / 'real.bin'
-    real.write_bytes(b'old')
-    link = tmp_path / 'link.bin'
-    link.symlink_to(real.name)
-    with deprecated():
-        assert testee.resolve_overwrite_mode(link, testee.OverwriteMode.NEVER) is None
-
-
-@pytest.mark.parametrize('user_input', ['y', 'n'])
-def test_resolve_overwrite_mode_prompt_warns_once_naming_overwrite_policy(user_input, mocker, tmp_path):
-    """A prompting resolve_overwrite_mode call emits one DeprecationWarning, not more for the helpers it uses."""
-    path = tmp_path / 'out.bin'
-    path.write_bytes(b'old')
-    mock_input = mocker.patch('builtins.input', return_value=user_input)
-    with pytest.warns(DeprecationWarning) as record:
-        testee.resolve_overwrite_mode(path, testee.OverwriteMode.PROMPT)
-    mock_input.assert_called_once()
-    assert_single_deprecation(record, 'OverwritePolicy.resolve')
-
-
 def test_overwrite_policy_values_are_the_choices_in_declaration_order():
     """values() lists every policy's string value in declaration order."""
     assert testee.OverwritePolicy.values() == ('always', 'never', 'rename')
 
 
-def test_overwrite_policy_is_exported_alongside_overwrite_mode():
-    """OverwritePolicy is public and separate from the unchanged OverwriteMode."""
-    import pathlib_extensions
-    assert pathlib_extensions.OverwritePolicy is testee.OverwritePolicy
-    assert testee.OverwritePolicy is not testee.OverwriteMode
-    with deprecated('OverwritePolicy'):
-        assert testee.OverwriteMode.values() == ('always', 'never', 'prompt', 'rename')
+@pytest.mark.parametrize('policy', list(testee.OverwritePolicy))
+def test_overwrite_policy_formats_as_its_value(policy):
+    """A policy is a str that formats as its value, so it needs no `.value` in a command line or a message."""
+    assert str(policy) == f'{policy}' == policy == policy.value
+    assert testee.OverwritePolicy(str(policy)) is policy
+
+
+@pytest.mark.parametrize('policy', list(testee.OverwritePolicy))
+def test_overwrite_policy_resolve_accepts_str(policy, tmp_path):
+    """Every policy accepts a str path and returns a Path."""
+    path = tmp_path / 'hello.mp4'
+    assert policy.resolve(str(path)) == path
+    path.write_bytes(b'old')
+    expected = {'always': path, 'never': None, 'rename': tmp_path / 'hello.1.mp4'}
+    assert policy.resolve(str(path)) == expected[policy]
 
 
 @pytest.mark.parametrize('policy', list(testee.OverwritePolicy))
@@ -271,18 +97,14 @@ def test_overwrite_policy_resolve_rejects_existing_non_file(policy, entry, tmp_p
     assert sorted(p.name for p in tmp_path.iterdir()) == before
 
 
-@pytest.mark.skipif(os.name != 'posix' or os.geteuid() == 0, reason='POSIX permission bits are only enforced for non-root users')
 @pytest.mark.parametrize('policy', [testee.OverwritePolicy.ALWAYS, testee.OverwritePolicy.NEVER])
-def test_overwrite_policy_resolve_raises_when_path_cannot_be_checked(policy, tmp_path):
+def test_overwrite_policy_resolve_raises_when_path_cannot_be_checked(policy, tmp_path, restrict):
     """An unsearchable directory raises PermissionError instead of being treated as no file."""
     directory = tmp_path / 'locked'
     directory.mkdir()
-    directory.chmod(0o600)
-    try:
-        with pytest.raises(PermissionError):
-            policy.resolve(directory / 'hello.mp4')
-    finally:
-        directory.chmod(0o700)
+    restrict(directory, 0o600)
+    with pytest.raises(PermissionError):
+        policy.resolve(directory / 'hello.mp4')
 
 
 @pytest.mark.parametrize('entry', ['file', 'directory', 'dangling-symlink'])
@@ -334,15 +156,3 @@ def test_overwrite_policy_resolve_ignores_rename_limits_for_other_policies(polic
     """max_length and max_attempts only matter under RENAME."""
     path = tmp_path / 'hello.mp4'
     assert policy.resolve(path, max_length=1, max_attempts=1) == path
-
-
-@pytest.mark.filterwarnings('error')
-@pytest.mark.parametrize('existing', [False, True])
-@pytest.mark.parametrize('policy', list(testee.OverwritePolicy))
-def test_overwrite_policy_values_and_resolve_emit_no_warning(policy, existing, tmp_path):
-    """OverwritePolicy, unlike the deprecated OverwriteMode helpers, emits no warning."""
-    path = tmp_path / 'hello.mp4'
-    if existing:
-        path.write_bytes(b'old')
-    assert testee.OverwritePolicy.values() == ('always', 'never', 'rename')
-    policy.resolve(path)

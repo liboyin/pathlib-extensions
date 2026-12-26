@@ -1,29 +1,13 @@
 import errno
 import os
-from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
 
 import pathlib_extensions.prepare as testee
 
-requires_permission_enforcement = pytest.mark.skipif(
-    os.name != 'posix' or os.geteuid() == 0, reason='POSIX permission bits are only enforced for non-root users'
-)
-
-
-@pytest.fixture
-def restrict() -> Iterator[Callable[[Path, int], None]]:
-    """Change path modes for a test and restore owner access before temporary-path cleanup."""
-    changed: list[Path] = []
-
-    def apply(path: Path, mode: int) -> None:
-        path.chmod(mode)
-        changed.append(path)
-
-    yield apply
-    for path in reversed(changed):
-        path.chmod(0o700)
+LOOP_ERRNO = errno.EINVAL if os.name == 'nt' else errno.ELOOP
+"""The error number of a symlink loop, which Windows has no error number of its own for."""
 
 
 def make_file(path: Path, content: bytes = b'keep') -> Path:
@@ -73,14 +57,29 @@ def test_prepare_input_dir_file_ancestor_raises_not_a_directory(tmp_path):
         testee.prepare_input_dir(make_file(tmp_path / 'blocker') / 'sub')
 
 
+def test_prepare_input_dir_file_ancestor_reported_as_missing_raises_not_a_directory(mocker, tmp_path):
+    """Where the OS reports a path below a regular file as missing, as Windows does, the file is still found."""
+    d = make_file(tmp_path / 'blocker') / 'sub' / 'sub'
+    real_stat = Path.stat
+
+    def stat(self: Path, **kwargs: bool) -> os.stat_result:
+        if tmp_path / 'blocker' in self.parents:
+            raise FileNotFoundError(errno.ENOENT, 'The system cannot find the path specified')
+        return real_stat(self, **kwargs)
+
+    mocker.patch.object(Path, 'stat', stat)
+    with pytest.raises(NotADirectoryError) as excinfo:
+        testee.prepare_input_dir(d)
+    assert excinfo.value.args == (d,)
+
+
 def test_prepare_input_dir_symlink_loop_raises_os_error(tmp_path):
     """A symlink loop is reported as such, not as a missing directory."""
     with pytest.raises(OSError) as excinfo:
         testee.prepare_input_dir(make_symlink_loop(tmp_path))
-    assert excinfo.value.errno == errno.ELOOP
+    assert excinfo.value.errno == LOOP_ERRNO
 
 
-@requires_permission_enforcement
 def test_prepare_input_dir_unsearchable_ancestor_raises_permission_error(tmp_path, restrict):
     """An existing directory behind an unsearchable ancestor is a permission problem, not a missing path."""
     parent = tmp_path / 'parent'
@@ -90,7 +89,6 @@ def test_prepare_input_dir_unsearchable_ancestor_raises_permission_error(tmp_pat
         testee.prepare_input_dir(parent / 'sub')
 
 
-@requires_permission_enforcement
 @pytest.mark.parametrize('mode', [0o100, 0o400], ids=['search-only', 'list-only'])
 def test_prepare_input_dir_requires_read_and_search_permission(mode, tmp_path, restrict):
     """A directory that cannot be both listed and searched is rejected."""
@@ -101,7 +99,6 @@ def test_prepare_input_dir_requires_read_and_search_permission(mode, tmp_path, r
         testee.prepare_input_dir(d)
 
 
-@requires_permission_enforcement
 def test_prepare_input_dir_accepts_unwritable_directory(tmp_path, restrict):
     """Reading a directory does not require write permission to it."""
     d = tmp_path / 'in'
@@ -149,10 +146,9 @@ def test_prepare_input_file_symlink_loop_raises_os_error(tmp_path):
     """A symlink loop is reported as such, not as a missing file."""
     with pytest.raises(OSError) as excinfo:
         testee.prepare_input_file(make_symlink_loop(tmp_path))
-    assert excinfo.value.errno == errno.ELOOP
+    assert excinfo.value.errno == LOOP_ERRNO
 
 
-@requires_permission_enforcement
 def test_prepare_input_file_unsearchable_directory_raises_permission_error(tmp_path, restrict):
     """An existing file in an unsearchable directory is a permission problem, not a missing file."""
     parent = tmp_path / 'parent'
@@ -193,7 +189,6 @@ def test_prepare_input_file_rejects_check_suffix_with_with_suffix(tmp_path):
         testee.prepare_input_file(make_file(tmp_path / 'in.txt'), check_suffix='.txt', with_suffix='.txt')
 
 
-@requires_permission_enforcement
 def test_prepare_input_file_unreadable_raises_permission_error(tmp_path, restrict):
     """An existing file without read permission is rejected."""
     p = tmp_path / 'in.txt'
@@ -242,7 +237,6 @@ def test_prepare_output_dir_file_ancestor_raises_not_a_directory(create, tmp_pat
     assert blocker.read_bytes() == b'keep'
 
 
-@requires_permission_enforcement
 @pytest.mark.parametrize('mode', [0o500, 0o600], ids=['no-write', 'no-search'])
 def test_prepare_output_dir_requires_write_and_search_permission(mode, tmp_path, restrict):
     """An existing directory that cannot accept new entries is rejected."""
@@ -253,7 +247,6 @@ def test_prepare_output_dir_requires_write_and_search_permission(mode, tmp_path,
         testee.prepare_output_dir(d)
 
 
-@requires_permission_enforcement
 @pytest.mark.parametrize('create', [True, False])
 def test_prepare_output_dir_unsearchable_ancestor_raises_permission_error(create, tmp_path, restrict):
     """A directory behind an unsearchable ancestor is a permission problem, not a missing path."""
@@ -312,7 +305,6 @@ def test_prepare_output_file_rejects_check_suffix_with_with_suffix(tmp_path):
         testee.prepare_output_file(p, check_suffix='.txt', with_suffix='.txt')
 
 
-@requires_permission_enforcement
 def test_prepare_output_file_existing_unwritable_file_raises_permission_error(tmp_path, restrict):
     """An existing file without write permission is rejected."""
     p = tmp_path / 'out.txt'
@@ -322,7 +314,6 @@ def test_prepare_output_file_existing_unwritable_file_raises_permission_error(tm
         testee.prepare_output_file(p)
 
 
-@requires_permission_enforcement
 def test_prepare_output_file_existing_file_in_unwritable_directory_is_accepted(tmp_path, restrict):
     """A writable existing file only needs in-place write access, not a writable directory."""
     p = tmp_path / 'out.txt'
@@ -331,7 +322,6 @@ def test_prepare_output_file_existing_file_in_unwritable_directory_is_accepted(t
     assert testee.prepare_output_file(p) == p
 
 
-@requires_permission_enforcement
 @pytest.mark.parametrize('mode', [0o500, 0o600], ids=['no-write', 'no-search'])
 def test_prepare_output_file_new_file_requires_parent_write_and_search_permission(mode, tmp_path, restrict):
     """A new file is rejected when its parent directory cannot accept new entries."""
@@ -348,6 +338,24 @@ def test_prepare_output_file_creates_missing_parents_but_not_file(tmp_path):
     assert testee.prepare_output_file(p) == p
     assert p.parent.is_dir()
     assert not p.exists()
+
+
+@pytest.mark.parametrize('entry', ['file', 'directory', 'dangling-symlink'])
+def test_prepare_output_file_checks_entry_behind_created_directory(entry, tmp_path):
+    """The entry that a missing directory before a `..` hides is checked like any other, once the directory exists."""
+    p = tmp_path / 'missing' / '..' / 'out.txt'
+    if entry == 'directory':
+        (tmp_path / 'out.txt').mkdir()
+        with pytest.raises(testee.NotAFileError):
+            testee.prepare_output_file(p)
+        return
+    if entry == 'file':
+        make_file(tmp_path / 'out.txt')
+    else:
+        (tmp_path / 'out.txt').symlink_to(Path('sub', 'real.txt'))
+    assert testee.prepare_output_file(p) == p
+    p.write_bytes(b'new')
+    assert (tmp_path / 'out.txt').read_bytes() == b'new'
 
 
 def test_prepare_output_file_missing_parent_without_create_raises_file_not_found(tmp_path):
@@ -373,10 +381,9 @@ def test_prepare_output_file_symlink_loop_raises_os_error(create, tmp_path):
     """A symlink loop can never be written through, so it is rejected instead of being taken for a new file."""
     with pytest.raises(OSError) as excinfo:
         testee.prepare_output_file(make_symlink_loop(tmp_path), create=create)
-    assert excinfo.value.errno == errno.ELOOP
+    assert excinfo.value.errno == LOOP_ERRNO
 
 
-@requires_permission_enforcement
 @pytest.mark.parametrize('create', [True, False])
 def test_prepare_output_file_unsearchable_ancestor_raises_permission_error(create, tmp_path, restrict):
     """A file behind an unsearchable ancestor is a permission problem, and nothing is created there."""
@@ -409,7 +416,7 @@ def test_prepare_output_file_dangling_symlink_is_followed_as_the_os_does(targets
     (tmp_path / 'sub').mkdir()
     link = tmp_path / 'link.txt'
     for path, target in zip([link, tmp_path / 'sub' / 'next.txt'], targets, strict=False):
-        path.symlink_to(target)
+        path.symlink_to(Path(target))
     assert testee.prepare_output_file(link) is link
     link.write_bytes(b'new')
     assert link.is_symlink() and link.read_bytes() == b'new'
@@ -424,7 +431,6 @@ def test_prepare_output_file_dangling_symlink_without_create_raises_file_not_fou
     assert link.is_symlink() and not (tmp_path / 'missing').exists()
 
 
-@requires_permission_enforcement
 def test_prepare_output_file_dangling_symlink_requires_writable_target_directory(tmp_path, restrict):
     """The permission check covers the directory of the link's target, which receives the new file."""
     locked = tmp_path / 'locked'
@@ -436,7 +442,6 @@ def test_prepare_output_file_dangling_symlink_requires_writable_target_directory
         testee.prepare_output_file(link)
 
 
-@requires_permission_enforcement
 def test_prepare_output_file_dangling_symlink_in_read_only_directory_is_accepted(tmp_path, restrict):
     """Writing through a dangling link adds no entry beside the link, so the link's own directory may be read-only."""
     links = tmp_path / 'links'

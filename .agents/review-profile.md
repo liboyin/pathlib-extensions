@@ -10,6 +10,7 @@ This file names the review focus areas and the scratch-copy safety rules of this
 - **Permissions:** the preservation of permission bits, and the checks of read, write and search access.
 - **Publication:** races with a competing file, and the cleanup after a failure or an interruption. Distinguish an atomic replacement from durability after a power loss.
 - **Compatibility:** the public API, and support for every Python version in `requires-python`.
+- **Platforms:** the behavior on Windows and macOS, which differs in names, links, permissions and open files.
 
 ## Risk appetite
 

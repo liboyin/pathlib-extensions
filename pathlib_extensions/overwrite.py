@@ -1,147 +1,22 @@
 import logging
 import stat
-import warnings
-from enum import Enum
+from enum import StrEnum
 from pathlib import Path
 
 from pathlib_extensions.naming import get_first_available_path
-from pathlib_extensions.prepare import NotAFileError
+from pathlib_extensions.prepare import NotAFileError, _get_mode
 
-__all__ = ['OverwriteMode', 'OverwritePolicy', 'overwrite_existing_path', 'resolve_overwrite_mode', 'user_confirms_overwrite']
+__all__ = ['OverwritePolicy']
 
 logger = logging.getLogger(__name__)
 
 
-class OverwriteMode(str, Enum):
-    """
-    How to treat an existing file or directory path.
-
-    Deprecated: use `OverwritePolicy`, which has no PROMPT. Members and attribute access do
-    not warn, so that star imports of this package stay silent; `values()` and the functions
-    taking an `OverwriteMode` emit a DeprecationWarning.
-
-    Attributes:
-        ALWAYS: Always overwrite an existing path.
-        NEVER: Never overwrite an existing path.
-        PROMPT: Ask the user whether to overwrite an existing path.
-        RENAME: Never overwrite an existing path, but instead rename the new one.
-    """
-
-    ALWAYS = "always"
-    NEVER = "never"
-    PROMPT = "prompt"
-    RENAME = "rename"
-
-    @classmethod
-    def values(cls) -> tuple[str, ...]:
-        """
-        Return every mode's string value in declaration order.
-
-        Deprecated: use `OverwritePolicy.values`. This emits a DeprecationWarning.
-        """
-        warnings.warn('OverwriteMode is deprecated; use OverwritePolicy instead', DeprecationWarning, stacklevel=2)
-        return tuple(mode.value for mode in cls)
-
-
-def user_confirms_overwrite(path: Path) -> bool:
-    """
-    Prompts the user to confirm overwriting an existing file/directory path.
-
-    Deprecated: use `OverwritePolicy.resolve`, which decides without prompting. This emits a
-    DeprecationWarning, then prompts as before.
-    """
-    warnings.warn('user_confirms_overwrite is deprecated; use OverwritePolicy.resolve instead', DeprecationWarning, stacklevel=2)
-    return _user_confirms_overwrite(path)
-
-
-def _user_confirms_overwrite(path: Path) -> bool:
-    """Prompt the user to confirm overwriting `path`; the implementation of `user_confirms_overwrite`."""
-    user_input = input(f"Path '{path}' already exists. Overwrite? (y/N): ").strip().lower()
-    return user_input == 'y'
-
-
-def overwrite_existing_path(path: Path, overwrite_mode: OverwriteMode) -> bool:
-    """
-    Returns whether to overwrite an existing file/directory path based on the specified overwrite mode.
-
-    Deprecated: use `OverwritePolicy.resolve`. This emits a DeprecationWarning, then behaves
-    as before.
-
-    Args:
-        path (Path): An existing file/directory path.
-        overwrite_mode (OverwriteMode): Always, never, prompt user, or rename.
-
-    Returns:
-        bool: True if the path should be overwritten, False otherwise.
-    """
-    warnings.warn('overwrite_existing_path is deprecated; use OverwritePolicy.resolve instead', DeprecationWarning, stacklevel=2)
-    return _overwrite_existing_path(path, overwrite_mode)
-
-
-def _overwrite_existing_path(path: Path, overwrite_mode: OverwriteMode) -> bool:
-    """
-    Decide whether to overwrite an existing path; the implementation of `overwrite_existing_path`.
-
-    Prompts through `_user_confirms_overwrite`, so a single deprecated call warns only once.
-
-    Raises:
-        FileNotFoundError: If `path` does not exist.
-    """
-    if not path.exists():
-        raise FileNotFoundError(path)
-    overwrite_message = 'Overwriting path: %s'
-    not_overwrite_message = 'Not overwriting path: %s'
-    match overwrite_mode:
-        case OverwriteMode.ALWAYS:
-            logger.info(overwrite_message, path)
-            return True
-        case OverwriteMode.NEVER:
-            logger.info(not_overwrite_message, path)
-            return False
-        case OverwriteMode.PROMPT:
-            if not _user_confirms_overwrite(path):
-                logger.info(not_overwrite_message, path)
-                return False
-            logger.info(overwrite_message, path)
-            return True
-        case OverwriteMode.RENAME:
-            return False
-
-
-def resolve_overwrite_mode(path: Path, overwrite_mode: OverwriteMode) -> OverwriteMode | None:
-    """
-    Decide before any expensive work whether a file may be written at `path`.
-
-    Deprecated: use `OverwritePolicy.resolve`. This emits a DeprecationWarning, then behaves
-    as before.
-
-    Only an existing file, or a symlink to one, is checked with `overwrite_existing_path`;
-    for any other path `overwrite_mode` is returned unchanged and the writer itself rejects
-    a destination it cannot use, such as a directory.
-
-    Args:
-        path (Path): Destination of the planned write.
-        overwrite_mode (OverwriteMode): Always, never, prompt user, or rename.
-
-    Returns:
-        OverwriteMode | None: None when an existing file must be kept. Otherwise the mode
-        to carry into the write, with an approved PROMPT turned into ALWAYS so that later
-        checks do not ask again.
-    """
-    warnings.warn('resolve_overwrite_mode is deprecated; use OverwritePolicy.resolve instead', DeprecationWarning, stacklevel=2)
-    if not path.is_file():
-        return overwrite_mode
-    if not _overwrite_existing_path(path, overwrite_mode):
-        return None
-    return OverwriteMode.ALWAYS if overwrite_mode == OverwriteMode.PROMPT else overwrite_mode
-
-
-class OverwritePolicy(str, Enum):
+class OverwritePolicy(StrEnum):
     """
     How to treat an existing file at a destination, as selected by a user.
 
-    Members are strings so that `values()` can serve as command-line choices. This supersedes
-    `OverwriteMode`; its PROMPT has no counterpart here.
+    Members are strings, and `str()` gives their value, so that `values()` can serve as
+    command-line choices.
 
     Destinations are files: see `resolve` for symlinks and other kinds of existing entry.
 
@@ -160,7 +35,7 @@ class OverwritePolicy(str, Enum):
         """Return every policy's string value in declaration order."""
         return tuple(policy.value for policy in cls)
 
-    def resolve(self, path: Path, max_length: int = 255, max_attempts: int = 10) -> Path | None:
+    def resolve(self, path: str | Path, max_length: int = 255, max_attempts: int = 10) -> Path | None:
         """
         Decide before any expensive work where, if anywhere, the file for `path` may be written.
 
@@ -176,7 +51,7 @@ class OverwritePolicy(str, Enum):
         the file exclusively, in case a file appears at the returned path meanwhile.
 
         Args:
-            path (Path): Destination of the planned write.
+            path (str | Path): Destination of the planned write.
             max_length (int, optional): Under RENAME, the maximum number of bytes for a
                 numbered name. Defaults to 255 for ext4.
             max_attempts (int, optional): Under RENAME, how many names to check in total,
@@ -193,13 +68,15 @@ class OverwritePolicy(str, Enum):
                 no stem character fits beside a numbered suffix within `max_length` bytes.
             OSError: If `path`, or under RENAME a candidate, cannot be checked.
         """
+        if isinstance(path, str):
+            path = Path(path)
         if self is OverwritePolicy.RENAME:
             available = get_first_available_path(path, max_length, max_attempts)
             if available != path:
                 logger.info('Not overwriting path: %s, writing to: %s', path, available)
             return available
         try:
-            mode = path.stat().st_mode
+            mode = _get_mode(path)
         except FileNotFoundError:
             return path
         if not stat.S_ISREG(mode):

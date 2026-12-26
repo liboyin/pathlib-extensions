@@ -31,11 +31,21 @@ def _get_mode(p: Path) -> int:
 
     Raises:
         FileNotFoundError: If nothing exists at the path. A dangling symlink counts as nothing.
+        NotADirectoryError: If one of the ancestors of the path is not a directory.
         OSError: If the path cannot be checked.
     """
     try:
         return p.stat().st_mode
     except FileNotFoundError:
+        # Windows reports a path below a regular file as missing, so look for that file.
+        for ancestor in p.parents:
+            try:
+                mode = ancestor.stat().st_mode
+            except FileNotFoundError:
+                continue
+            if not stat.S_ISDIR(mode):
+                raise NotADirectoryError(p) from None
+            break
         raise FileNotFoundError(p) from None
 
 
@@ -182,6 +192,9 @@ def prepare_output_file(p: str | Path, check_suffix: str | None = None, with_suf
             prepare_output_file(p.parent / p.readlink(), create=create)
         else:
             prepare_output_dir(p.parent, create)
+            # A directory that was missing before a '..' hid what follows. Now that it exists, check that entry.
+            if os.path.lexists(p):
+                prepare_output_file(p, create=create)
         return p
     if not stat.S_ISREG(mode):
         raise NotAFileError(p)

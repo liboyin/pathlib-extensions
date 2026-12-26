@@ -1,18 +1,25 @@
 [build-system]
-requires = ["setuptools >= 64.0"]
+# The first release that reads the license from an SPDX expression (PEP 639).
+requires = ["setuptools >= 77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "pathlib-extensions"
-version = "0.0.1"
+version = "1.0.0"
 description = "Utilities to make working with Python's built-in pathlib easier."
 readme = "README.md"
 requires-python = ">=3.11"
+license = "AGPL-3.0-only"
+license-files = ["LICENSE"]
 authors = [
   {name = "Libo Yin", email = "liboyin830@gmail.com"}
 ]
 
-[project.optional-dependencies]
+[project.urls]
+Repository = "https://github.com/liboyin/pathlib-extensions"
+Changelog = "https://github.com/liboyin/pathlib-extensions/blob/main/CHANGELOG.md"
+
+[dependency-groups]
 dev = [
   "ipython",
   "mypy",

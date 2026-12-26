@@ -10,20 +10,39 @@ jobs:
   test:
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
         python-version: ['3.11', '3.12', '3.13', '3.14', '3.15']
     steps:
     - uses: actions/checkout@v7
-    - name: Set up Python ${{ matrix.python-version }}
-      uses: actions/setup-python@v7
-      with:
-        python-version: ${{ matrix.python-version }}
-    - name: Install dependencies
-      run: |
-        python -m pip install --upgrade pip
-        pip install -e .[dev]
+    - uses: astral-sh/setup-uv@v7
     - name: Run gates
       run: |
         # The coverage gate refuses a Python that .python-version does not pin, so each job pins its own.
         echo '${{ matrix.python-version }}' > .python-version
-        scripts/run-gates.sh
+        uv run --locked scripts/run-gates.sh
+
+  # The shared tools of the gates support only POSIX, so Windows runs the tests alone.
+  windows:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ['3.11', '3.15']
+    steps:
+    - uses: actions/checkout@v7
+    - uses: astral-sh/setup-uv@v7
+    - name: Run tests
+      run: uv run --locked --python ${{ matrix.python-version }} pytest
+
+  # One job runs both versions, because GitHub has few macOS machines and a job can wait long for one.
+  macos:
+    runs-on: macos-latest
+    steps:
+    - uses: actions/checkout@v7
+    - uses: astral-sh/setup-uv@v7
+    - name: Run tests on Python 3.11
+      run: uv run --locked --python 3.11 pytest
+    - name: Run tests on Python 3.15
+      if: ${{ !cancelled() }}
+      run: uv run --locked --python 3.15 pytest
