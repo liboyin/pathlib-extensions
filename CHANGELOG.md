@@ -19,7 +19,7 @@ The first tagged release. The changes are relative to version 0.0.1, which had n
   - The name of a Windows device gets an underscore, so `nul.txt` becomes `nul_.txt`.
 - `truncate_filename` drops a dot or a space that a cut leaves at the end of a name.
 - The checks of `prepare` report the actual problem instead of a missing path. This covers a path below a regular file, a symlink loop and a directory that the user cannot search.
-- `prepare_input_file`, `prepare_output_file` and `OverwritePolicy.resolve` raise `NotAFileError` for a string such as `out/`, which can only name a directory. They dropped the separator and used the file `out`.
+- `prepare_input_file`, `prepare_output_file` and `OverwritePolicy.resolve` raise `NotAFileError` for a path such as `out/` or `out/..`, which can only name a directory. They used the file `out` for `out/`, and with a new suffix or a number a file such as `out/...txt` for `out/..`.
 - `prepare_output_file` rejects a symlink loop, and it prepares the directory of a dangling symlink's target.
 - The extra `dev` is gone, so `pip install 'pathlib-extensions[dev]'` no longer installs the development tools. In a checkout, run `uv sync --locked`.
 - The license is AGPL-3.0. Version 0.0.1 named none.

@@ -29,7 +29,7 @@ def test_overwrite_policy_resolve_accepts_str(policy, tmp_path):
     assert policy.resolve(str(path)) == expected[policy]
 
 
-@pytest.mark.parametrize('ending', ['/', '/.'])
+@pytest.mark.parametrize('ending', ['/', '/.', '/..'])
 @pytest.mark.parametrize('policy', list(testee.OverwritePolicy))
 def test_overwrite_policy_resolve_rejects_str_that_names_a_directory(policy, ending, tmp_path):
     """A string that ends like a directory never stands for the file of that name, which a Path would make of it."""

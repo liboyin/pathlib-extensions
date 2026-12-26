@@ -105,7 +105,7 @@ class StagedFile:
                 are unsupported.
 
         Raises:
-            NotAFileError: If `path` is a string such as 'out/', which can only name a directory.
+            NotAFileError: If `path` is one such as 'out/' or 'out/..', which can only name a directory.
             ValueError: If `name` is not a single plain path component: empty, `.` or `..`,
                 or containing a path separator or NUL, or on Windows a colon, which names a drive or
                 an alternate data stream.

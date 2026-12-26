@@ -61,7 +61,7 @@ class OverwritePolicy(StrEnum):
             Path | None: Where to write, or None when an existing file must be kept.
 
         Raises:
-            NotAFileError: If `path` is a string such as 'out/', which can only name a directory.
+            NotAFileError: If `path` is one such as 'out/' or 'out/..', which can only name a directory.
                 Under ALWAYS and NEVER also if something other than a file exists at `path`,
                 following symlinks.
             FileExistsError: Under RENAME, if all `max_attempts` names are taken.

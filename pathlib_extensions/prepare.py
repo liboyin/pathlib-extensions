@@ -17,21 +17,22 @@ class SuffixError(Exception):
 
 
 def _names_directory(text: str) -> bool:
-    """Return whether a path such as 'out/' or 'out/.' can only name a directory. `Path` drops such an end."""
-    return os.path.basename(text) in ('', '.')
+    """Return whether a path such as 'out/', 'out/.' or 'out/..' can only name a directory."""
+    return os.path.basename(text) in ('', '.', '..')
 
 
 def _to_file_path(p: str | Path) -> Path:
-    """Convert the path of a file to a `Path`, without taking 'out/' for a file at 'out'.
+    """Convert the path of a file to a `Path`.
+
+    `Path` drops the end of 'out/', so that a file at 'out' would be taken for it. It keeps the end of 'out/..',
+    but a suffix or a number would turn that into the name of a file, such as '...txt'.
 
     Raises:
-        NotAFileError: If `p` is a string that can only name a directory.
+        NotAFileError: If `p` can only name a directory.
     """
-    if isinstance(p, str):
-        if _names_directory(p):
-            raise NotAFileError(p)
-        p = Path(p)
-    return p
+    if _names_directory(os.fspath(p)):
+        raise NotAFileError(p)
+    return Path(p) if isinstance(p, str) else p
 
 
 def _get_mode(p: Path) -> int:
@@ -106,8 +107,8 @@ def prepare_input_file(p: str | Path, check_suffix: str | None = None, with_suff
 
     Raises:
         FileNotFoundError: If the target path does not exist.
-        NotAFileError: If the target path exists but is not a file, or is a string such as 'in/', which can
-            only name a directory.
+        NotAFileError: If the target path exists but is not a file, or is a path such as 'in/' or 'in/..',
+            which can only name a directory.
         SuffixError: If the file suffix does not meet the expected criteria.
         ValueError: If both `check_suffix` and `with_suffix` are specified.
         NotADirectoryError: If one of the ancestors of the target path is not a directory.
@@ -184,8 +185,8 @@ def prepare_output_file(p: str | Path, check_suffix: str | None = None, with_suf
     Raises:
         FileNotFoundError: If neither the target file nor its parent directory exists and `create` is
             False.
-        NotAFileError: If the target path exists but is not a file. Also if it is a string such as 'out/',
-            which can only name a directory, or a dangling symlink to such a path.
+        NotAFileError: If the target path exists but is not a file. Also if it is a path such as 'out/' or
+            'out/..', which can only name a directory, or a dangling symlink to such a path.
         NotADirectoryError: If one of the ancestors of the target file is not a directory.
         ValueError: If both `check_suffix` and `with_suffix` are specified.
         SuffixError: If the file suffix does not meet the expected criteria.

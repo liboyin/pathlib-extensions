@@ -96,7 +96,7 @@ def test_staged_file_accepts_str(policy, tmp_path):
     assert target.read_bytes() == b'new'
 
 
-@pytest.mark.parametrize('ending', ['/', '/.'])
+@pytest.mark.parametrize('ending', ['/', '/.', '/..'])
 @pytest.mark.parametrize('policy', list(OverwritePolicy))
 def test_staged_file_rejects_str_that_names_a_directory(policy, ending, tmp_path):
     """A string that ends like a directory never stands for the file of that name, which stays as it was."""
@@ -350,7 +350,7 @@ def test_staged_file_rejects_path_that_the_os_cannot_follow(policy, target, via_
     assert entries(tmp_path) == before
 
 
-@pytest.mark.parametrize('ending', [os.sep, os.sep + '.'])
+@pytest.mark.parametrize('ending', [os.sep, os.sep + '.', os.sep + '..'])
 @pytest.mark.parametrize('policy', list(OverwritePolicy))
 def test_staged_file_rejects_dangling_link_to_directory_path(policy, ending, tmp_path):
     """A dangling link that can only lead to a directory is rejected, instead of a file being published at its target."""

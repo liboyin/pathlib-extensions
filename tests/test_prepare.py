@@ -119,7 +119,7 @@ def test_prepare_input_file_accepts_str(tmp_path):
     assert testee.prepare_input_file(str(p)) == p
 
 
-@pytest.mark.parametrize('ending', ['/', '/.'])
+@pytest.mark.parametrize('ending', ['/', '/.', '/..'])
 @pytest.mark.parametrize('options', [{}, {'check_suffix': '.txt'}, {'with_suffix': '.txt'}], ids=['plain', 'check', 'change'])
 def test_prepare_input_file_str_that_names_a_directory_raises_not_a_file(options, ending, tmp_path):
     """A string that ends like a directory never stands for the file of that name, with every suffix option."""
@@ -276,13 +276,32 @@ def test_prepare_output_file_returns_existing_file_unchanged(tmp_path):
     assert p.read_bytes() == b'keep'
 
 
-@pytest.mark.parametrize('ending', ['/', '/.'])
+@pytest.mark.parametrize('ending', ['/', '/.', '/..'])
 @pytest.mark.parametrize('options', [{}, {'check_suffix': '.txt'}, {'with_suffix': '.txt'}], ids=['plain', 'check', 'change'])
 def test_prepare_output_file_str_that_names_a_directory_raises_not_a_file(options, ending, tmp_path):
     """A string that ends like a directory never stands for a file of that name, and no directory is created for it."""
     with pytest.raises(testee.NotAFileError):
         testee.prepare_output_file(f'{tmp_path / "sub" / "out.txt"}{ending}', **options)
     assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize('function', [testee.prepare_input_file, testee.prepare_output_file])
+def test_prepare_file_with_suffix_rejects_path_that_ends_in_parent_reference(function, tmp_path):
+    """A `Path` that ends in `..` is rejected too, because a new suffix would turn it into the name of a file."""
+    hidden = tmp_path / 'sub' / '...txt'
+    hidden.parent.mkdir()
+    make_file(hidden)
+    with pytest.raises(testee.NotAFileError):
+        function(tmp_path / 'sub' / '..', with_suffix='.txt')
+
+
+@pytest.mark.parametrize('function', [testee.prepare_input_file, testee.prepare_output_file])
+def test_prepare_file_accepts_parent_reference_inside_path(function, tmp_path):
+    """A `..` before the name of the file is an ordinary part of a path, also in a string."""
+    (tmp_path / 'sub').mkdir()
+    make_file(tmp_path / 'report.txt')
+    p = tmp_path / 'sub' / '..' / 'report.txt'
+    assert function(str(p)) == p
 
 
 def test_prepare_output_file_directory_raises_not_a_file(tmp_path):
@@ -440,7 +459,7 @@ def test_prepare_output_file_dangling_symlink_is_followed_as_the_os_does(targets
     assert link.is_symlink() and link.read_bytes() == b'new'
 
 
-@pytest.mark.parametrize('target', ['missing/', 'missing/.', 'sub/missing/'])
+@pytest.mark.parametrize('target', ['missing/', 'missing/.', 'sub/missing/', 'missing/..'])
 def test_prepare_output_file_dangling_symlink_to_directory_path_raises_not_a_file(target, tmp_path):
     """A dangling link whose text can only name a directory is rejected, because no file can be written through it."""
     link = tmp_path / 'link.txt'
