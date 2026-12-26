@@ -1,6 +1,8 @@
+import contextlib
 import errno
 import logging
 import os
+import shutil
 import stat
 import subprocess
 from collections.abc import Callable
@@ -37,7 +39,18 @@ def _create_if_absent_by(request: pytest.FixtureRequest, monkeypatch: pytest.Mon
             raise FileExistsError(errno.EEXIST, 'Cannot create a file when that file already exists', str(target))
         return real_rename(self, target)
 
+    real_rmtree = shutil.rmtree
+
+    def rmtree(path: Path, ignore_errors: bool = False) -> None:
+        for entry in path.rglob('*'):
+            if entry.is_file() and not mode_of(entry) & stat.S_IWRITE:
+                if ignore_errors:
+                    return
+                raise PermissionError(errno.EACCES, 'Access is denied', str(entry))
+        real_rmtree(path, ignore_errors=ignore_errors)
+
     monkeypatch.setattr(testee, '_ON_WINDOWS', True)
+    monkeypatch.setattr(shutil, 'rmtree', rmtree)
     monkeypatch.setattr(Path, 'rename', rename)
     monkeypatch.setattr(os, 'link', lambda *_: pytest.fail('Windows publishes without a hard link'))
 
@@ -277,10 +290,37 @@ def test_staged_file_rejects_symlink_loop_before_staging(policy, tmp_path):
     loop = tmp_path / 'a.bin'
     loop.symlink_to('b.bin')
     (tmp_path / 'b.bin').symlink_to('a.bin')
-    # Before Python 3.13, Path.resolve() itself reports the loop, as a RuntimeError. The last text is that of Windows.
-    with pytest.raises((OSError, RuntimeError), match='Symlink loop|symbolic links|cannot be resolved by the system'), testee.StagedFile(loop, policy):
+    # The second text is that of Windows.
+    with pytest.raises(OSError, match='symbolic links|cannot be resolved by the system'), testee.StagedFile(loop, policy):
         pytest.fail('the body must not run')
     assert entries(tmp_path) == ['a.bin', 'b.bin']
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='Windows drops a component before a `..` without looking at it')
+@pytest.mark.parametrize('policy', list(OverwritePolicy))
+def test_staged_file_rejects_path_through_symlink_loop(policy, tmp_path):
+    """A loop in front of a `..` makes the path invalid for the OS, so the file behind it is never taken for the target."""
+    (tmp_path / 'loop').symlink_to('loop')
+    out = tmp_path / 'out.bin'
+    out.write_bytes(b'old')
+    with pytest.raises(OSError, match='symbolic links'), testee.StagedFile(tmp_path / 'loop' / '..' / 'out.bin', policy):
+        pytest.fail('the body must not run')
+    assert out.read_bytes() == b'old'
+    assert entries(tmp_path) == ['loop', 'out.bin']
+
+
+@pytest.mark.parametrize(('policy', 'expected'), [('always', b'new'), ('never', b'old'), ('rename', b'old')])
+def test_staged_file_through_link_with_missing_directory_leaves_the_link_working(policy, expected, tmp_path):
+    """A missing directory in front of a `..` in a link's target is created, so the link leads to the file that the policy treats."""
+    out = tmp_path / 'out.bin'
+    out.write_bytes(b'old')
+    link = tmp_path / 'link.bin'
+    link.symlink_to(Path('missing', '..', 'out.bin'))
+    with testee.StagedFile(link, OverwritePolicy(policy)) as staged:
+        assert staged.target == out
+        staged.path.write_bytes(b'new')
+    assert link.is_symlink()
+    assert link.read_bytes() == out.read_bytes() == expected
 
 
 @create_if_absent_both_ways
@@ -300,6 +340,24 @@ def test_staged_file_never_keeps_file_that_appeared_meanwhile(competitor, tmp_pa
     assert target.is_symlink() == (competitor == 'symlink-to-file')
     assert target.read_bytes() == other.read_bytes() == b'competitor'
     assert entries(tmp_path) == ['hello.mp4', 'other.mp4']
+
+
+@create_if_absent_both_ways
+@pytest.mark.parametrize('outcome', ['kept', 'body-failed'])
+def test_staged_file_removes_read_only_stage_that_is_not_published(outcome, tmp_path):
+    """A read-only stage file leaves no stage behind, although Windows refuses to delete such a file."""
+    target = tmp_path / 'hello.mp4'
+    with contextlib.suppress(ValueError), testee.StagedFile(target, OverwritePolicy.NEVER) as staged:
+        staged.path.write_bytes(b'new')
+        staged.path.chmod(0o444)
+        target.write_bytes(b'competitor')
+        target.chmod(0o444)
+        if outcome == 'body-failed':
+            raise ValueError('download failed')
+    assert staged.published is None
+    assert target.read_bytes() == b'competitor'
+    assert not mode_of(target) & stat.S_IWRITE
+    assert entries(tmp_path) == ['hello.mp4']
 
 
 @create_if_absent_both_ways

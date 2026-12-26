@@ -1,3 +1,4 @@
+import contextlib
 import errno
 import logging
 import os
@@ -163,9 +164,23 @@ class StagedFile:
                     self.path, self.target, self._mode, self.policy, rename_fallback=self._rename_fallback,
                 )
         except BaseException:
-            shutil.rmtree(self._stage_dir, ignore_errors=True)
+            self._remove_stage_dir(ignore_errors=True)
             raise
-        shutil.rmtree(self._stage_dir, ignore_errors=exc_type is not None)
+        self._remove_stage_dir(ignore_errors=exc_type is not None)
+
+    def _remove_stage_dir(self, *, ignore_errors: bool) -> None:
+        """
+        Remove the stage directory, with a stage file that was not published.
+
+        Windows refuses to delete a read-only file, so the stage file is made writable there first. A
+        published file is not affected, because Windows publishes by a rename, which leaves no second link.
+        """
+        assert self._stage_dir is not None  # set by __enter__
+        if _ON_WINDOWS:
+            with contextlib.suppress(OSError):
+                if stat.S_ISREG(self.path.lstat().st_mode):
+                    self.path.chmod(stat.S_IREAD | stat.S_IWRITE)
+        shutil.rmtree(self._stage_dir, ignore_errors=ignore_errors)
 
 
 def _make_stage_dir(parent: Path) -> Path:
@@ -206,11 +221,12 @@ def _resolve_publication_target(path: Path, policy: OverwritePolicy) -> tuple[Pa
             ALWAYS, or its directory cannot accept the new entries that staging and
             publication need.
     """
-    target = path.resolve()
     keeping = policy is not OverwritePolicy.ALWAYS
+    # Prepare the path as given, before resolve() can drop a missing directory or a symlink loop in front of a '..'.
     # A file that will be kept is only checked to be a file; its own write permission is irrelevant.
-    if not (keeping and target.is_file()):
-        prepare_output_file(target)
+    if not (keeping and path.is_file()):
+        prepare_output_file(path)
+    target = path.resolve()
     # The stage is created beside the target and then linked or renamed over it, so the directory
     # must accept new entries even when an existing target is itself writable in place.
     prepare_output_dir(target.parent, create=False)

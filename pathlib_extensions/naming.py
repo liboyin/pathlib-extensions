@@ -238,7 +238,7 @@ def build_filename(text: str, suffix: str = '', *, tag: str = '', max_length: in
     """
     stem = replace_os_reserved_chars(text, replacement)
     kept = tag + suffix
-    if _is_device_name(stem + kept):
+    if stem and _is_device_name(stem + kept):
         base, dot, rest = stem.partition('.')
         separator = '_' if _is_device_name(base + replacement + dot + rest + kept) else replacement
         stem = base + separator + dot + rest

@@ -7,10 +7,23 @@ import pathlib_extensions as testee
 
 MODULES = ['naming', 'overwrite', 'prepare', 'staging']
 
+PUBLIC_NAMES = [
+    'NotAFileError', 'OverwritePolicy', 'StagedFile', 'SuffixError', 'build_filename', 'get_extension_suffix',
+    'get_first_available_path', 'get_numbered_path', 'prepare_input_dir', 'prepare_input_file', 'prepare_output_dir',
+    'prepare_output_file', 'replace_os_reserved_chars', 'truncate_filename',
+]
+"""The public API, written out here so that a name cannot disappear from the package and this test together."""
+
 
 def import_module(name: str) -> Any:
     """Import a module of the package by its short name."""
     return importlib.import_module(f'pathlib_extensions.{name}')
+
+
+def test_package_exports_the_public_api():
+    """The package exports exactly the documented names, so a removal or an addition is always deliberate."""
+    assert sorted(testee.__all__) == PUBLIC_NAMES
+    assert all(hasattr(testee, name) for name in PUBLIC_NAMES)
 
 
 def test_package_exports_exactly_what_its_modules_export():

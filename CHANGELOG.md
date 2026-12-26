@@ -20,6 +20,7 @@ The first tagged release. The changes are relative to version 0.0.1, which had n
 - `truncate_filename` drops a dot or a space that a cut leaves at the end of a name.
 - The checks of `prepare` report the actual problem instead of a missing path. This covers a path below a regular file, a symlink loop and a directory that the user cannot search.
 - `prepare_output_file` rejects a symlink loop, and it prepares the directory of a dangling symlink's target.
+- The extra `dev` is gone, so `pip install 'pathlib-extensions[dev]'` no longer installs the development tools. In a checkout, run `uv sync --locked`.
 - The license is AGPL-3.0. Version 0.0.1 named none.
 
 ### Additions
@@ -31,5 +32,6 @@ The first tagged release. The changes are relative to version 0.0.1, which had n
 
 ### Fixes
 
-- `StagedFile` rejects a symlink loop on entry, before any work is done.
+- `StagedFile` rejects a symlink loop on entry, before any work is done. It also rejects a path that leads through a loop, as in `loop/../file.txt`, instead of replacing `file.txt`.
+- `StagedFile` creates a missing directory in front of a `..`, as the OS needs, so a symlink through such a directory works afterwards.
 - `prepare_output_file` checks an existing file behind a missing directory and a `..`, as in `missing/../file.txt`.

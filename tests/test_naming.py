@@ -442,6 +442,7 @@ def test_build_filename_never_splits_multibyte_characters():
     ('..xxx', '', '', 2),
     ('. .', '', '', 255),
     ('console', '', '', 3),
+    ('', '.txt', 'con', 255),
 ])
 def test_build_filename_rejects_names_without_text_or_naming_a_directory(text, suffix, tag, max_length):
     """No room for text, text without a usable character, or a truncated device name raises ValueError."""
